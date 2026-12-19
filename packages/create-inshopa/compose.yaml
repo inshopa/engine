@@ -1,5 +1,5 @@
 x-engine: &engine
-  image: ${INSHOPA_ENGINE_IMAGE:-inshopa-engine:0.1.0}
+  image: ${INSHOPA_ENGINE_IMAGE:-git.inshopa.ir/inshopa/engine:0.1.0}
   user: "${ENGINE_UID:-10001}:${ENGINE_GID:-10001}"
   secrets: [pg_password]
   environment:

@@ -1,6 +1,17 @@
 {
   "name": "create-inshopa",
   "version": "0.1.0",
+  "description": "Set up a standalone Inshopa Engine store with Docker Compose, PostgreSQL and object storage.",
+  "homepage": "https://inshopa.ir/engine",
+  "repository": {
+    "type": "git",
+    "url": "git+https://git.inshopa.ir/inshopa/engine.git",
+    "directory": "packages/create-inshopa"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "bin": {
     "create-inshopa": "./index.mjs"

@@ -7,14 +7,13 @@ run without an Inshopa account. The installer only creates backend files.
 
 ## Start with Docker Compose
 
-Build the image from this checkout once, or supply an existing image of this revision
-with `INSHOPA_ENGINE_IMAGE`. For a local npm install, from the Engine repository run
+Use Linux on amd64 with Node.js 22.18 or later and Docker Compose.
+The installer generates a project with its own shop key and database password.
 
 ```sh
-docker build -t inshopa-engine:0.1.0 .
-npm pack ./packages/create-inshopa
-npx --offline --yes --package=./create-inshopa-0.1.0.tgz create-inshopa my-store-backend
-cd my-store-backend
+npx create-inshopa@latest my-store
+cd my-store && docker compose pull
+# Review engine.json before starting the services.
 docker compose up -d
 docker compose run --rm engine shops
 ```
@@ -27,8 +26,9 @@ Keep the credentials outside source control. Use file mode 0600 and set
 `ENGINE_UID` and `ENGINE_GID` to the file owner's numeric IDs. The installer
 performs these steps on Linux. Keep both generated secrets across restarts.
 
-The default image tag refers to your local build. The intended npm command
-when the package is available is `npx create-inshopa@0.1.0 my-store-backend`.
+The 0.1.0 installer pins both the migration and API services to
+`git.inshopa.ir/inshopa/engine:0.1.0`. Set `INSHOPA_ENGINE_IMAGE` to
+override this reference for both services.
 A fresh installation runs `engine migrate` before `serve`. The two persistent
 volumes contain the database and media. The local object network is private.
 SeaweedFS uses LevelDB and has no exposed ports. To use an external bucket,

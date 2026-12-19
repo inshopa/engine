@@ -25,4 +25,4 @@ await save("engine.json", JSON.stringify(config,null,2)+"\n");
 await save("compose.yaml", compose);
 await save("filer.toml", await template("filer.toml"));
 console.log("Created backend in", dir);
-console.log("Configure engine.json, then run docker compose up -d in this directory.");
+console.log("In the new directory, run docker compose pull, review engine.json, then run docker compose up -d.");
