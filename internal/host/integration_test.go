@@ -1,0 +1,264 @@
+package host
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"inshopa.ir/engine/core/orders"
+	"inshopa.ir/engine/internal/database"
+)
+
+func TestStandalone(t *testing.T) {
+	dsn := os.Getenv("ENGINE_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated inshopa_engine_test")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	var name string
+	if err = db.QueryRow("select current_database()").Scan(&name); err != nil || name != "inshopa_engine_test" {
+		t.Fatal("requires isolated database", err)
+	}
+	for range 2 {
+		if err = database.Migrate(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shop, key, secret := id(), id()+id(), id()+id()
+	_, err = db.Exec("INSERT INTO engine.shops(id,name) VALUES($1,'test')", shop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var starts atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var op operation
+		if json.Unmarshal(raw, &op) != nil || op.Shop != shop || mac(secret, r.Header.Get("X-Engine-Time")+"."+string(raw)) != r.Header.Get("X-Engine-Signature") {
+			w.WriteHeader(403)
+			return
+		}
+		if op.Operation == "start" {
+			starts.Add(1)
+			w.WriteHeader(503)
+			return
+		}
+		json.NewEncoder(w).Encode(result{OperationID: op.OperationID, Amount: op.Amount, Reference: "verified-" + op.Attempt, Outcome: "success"})
+	}))
+	defer endpoint.Close()
+	cfg := Config{PublicURL: "http://localhost:8080", Shops: map[string]Shop{shop: {
+		Key: key, IdentityIssuer: "example", Shipping: orders.ReadShippingRecord{OriginProvince: "a", OriginCity: "b", LocalFeeIrr: 100},
+		Cities: map[string][]string{"a": {"b"}}, Gateways: map[string]Gateway{"custom": {Secret: secret, Endpoint: endpoint.URL, Inquiry: true, Refund: true}, "saman": {Sandbox: true}},
+	}}}
+	storage := os.Getenv("ENGINE_TEST_S3")
+	if storage != "" {
+		cfg.Storage = Storage{Endpoint: storage, Region: "us-east-1", Bucket: "enginetest", AccessKey: id(), SecretKey: id()}
+		if e := InitBucket(ctx, cfg.Storage); e != nil {
+			t.Fatal(e)
+		}
+	}
+	s, e := New(db, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	call := func(action, sess string, body object) (int, object) {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest("POST", "/v1/"+action, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("X-Shop-ID", shop)
+		req.Header.Set("X-Session", sess)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		var got object
+		json.Unmarshal(rec.Body.Bytes(), &got)
+		return rec.Code, got
+	}
+	ok := func(action, sess string, body object) object {
+		t.Helper()
+		code, res := call(action, sess, body)
+		if code != 200 {
+			t.Fatalf("%s status %d %v", action, code, res)
+		}
+		return res
+	}
+	if storage != "" {
+		image := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
+		k := ok("upload", "", object{"data": image})["key"]
+		if ok("media", "", object{"key": k})["data"] != image {
+			t.Fatal("storage mismatch")
+		}
+	}
+	put := func(price int) {
+		t.Helper()
+		ok("product", "", object{"id": "product", "published": true, "title": "Book", "variants": []object{{"id": "v", "price": price, "stock": 1}}})
+	}
+	// Seed only the delivery boundary. Verification, linking, password hashing
+	// and all sessions run through the same HTTP handlers as a shop.
+	phone := "+989120001122"
+	otp := func(token string) object {
+		t.Helper()
+		code := "432987"
+		if _, e := db.Exec("INSERT INTO engine.challenges(shop,id,kind,digest,payload,expires) VALUES($1,$2,'sms',$3,'{}',now()+interval '1 minute')", shop, digest(phone), mac(key, phone+code)); e != nil {
+			t.Fatal(e)
+		}
+		v := ok("verify", token, object{"phone": phone, "code": code})
+		if status, _ := call("verify", "", object{"phone": phone, "code": code}); status != 401 {
+			t.Fatal("OTP reuse")
+		}
+		return v
+	}
+	unverified := ok("identity", "", object{"identity": claims{Issuer: "example", Subject: id()}})
+	session := unverified["session"].(string)
+	if status, _ := call("checkout", session, object{"provider": "custom", "key": "no-phone", "quote": "q"}); status != 401 {
+		t.Fatal("unverified checkout", status)
+	}
+	linked := otp(session)
+	if linked["buyer"] != unverified["buyer"] {
+		t.Fatal("link created a duplicate")
+	}
+	pass := id()
+	ok("password", linked["session"].(string), object{"password": pass})
+	if otp("")["buyer"] != linked["buyer"] || ok("login", "", object{"phone": phone, "password": pass})["buyer"] != linked["buyer"] {
+		t.Fatal("password or identity lost")
+	}
+	if code, _ := call("identity", "", object{"identity": claims{Issuer: "different", Subject: id()}}); code != 401 {
+		t.Fatal("issuer accepted")
+	}
+
+	put(10000)
+	sessions := []string{}
+	quotes := []string{}
+	dest := object{"destination": object{"full_name": "Test Buyer", "province_id": "a", "city_id": "b", "postal_code": "1234567890", "address": "A valid street address"}}
+	for i := range 2 {
+		session := ok("identity", "", object{"identity": claims{"example", id(), fmt.Sprintf("+98912123456%d", i), true}})["session"].(string)
+		sessions = append(sessions, session)
+		ok("cart", session, object{"items": object{"v": 1}})
+		quotes = append(quotes, ok("quote", session, dest)["id"].(string))
+	}
+	put(11000)
+	checkout := func(i int) (int, object) {
+		return call("checkout", sessions[i], object{"quote": quotes[i], "provider": "custom", "key": "purchase"})
+	}
+	if code, _ := checkout(0); code != 409 {
+		t.Fatalf("stale quote %d", code)
+	}
+	for i := range 2 {
+		quotes[i] = ok("quote", sessions[i], dest)["id"].(string)
+	}
+	type answer struct {
+		i, code int
+		v       object
+	}
+	ch := make(chan answer, 2)
+	for i := range 2 {
+		go func() { code, v := checkout(i); ch <- answer{i, code, v} }()
+	}
+	win, lose := <-ch, <-ch
+	if win.code != 200 {
+		win, lose = lose, win
+	}
+	if win.code != 200 || lose.code != 409 {
+		t.Fatalf("concurrent checkout %v %v", win, lose)
+	}
+	if win.v["status"] != "unknown" || starts.Load() != 1 {
+		t.Fatal("initiation should be ambiguous", win.v)
+	}
+	aid := win.v["attempt"].(string)
+	if code, v := checkout(win.i); code != 200 || v["attempt"] != aid || starts.Load() != 1 {
+		t.Fatal("checkout replay")
+	}
+	// Recreate host using the same durable state, without a central login service.
+	s, e = New(db, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ok("session", sessions[win.i], object{})
+	run := func(kind, key string) {
+		t.Helper()
+		if _, e := db.Exec("UPDATE engine.jobs SET due=now() WHERE shop=$1 AND id=$2", shop, kind+"-"+key); e != nil {
+			t.Fatal(e)
+		}
+		r := &request{Server: s, Request: httptest.NewRequest("POST", "/", nil), shop: shop, config: cfg.Shops[shop]}
+		r.process(kind, key)
+	}
+	run("payment", aid)
+	run("payment", aid)
+	for range 2 {
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/return/"+shop+"/"+aid, nil))
+		if rec.Code != 200 {
+			t.Fatal("callback", rec.Code)
+		}
+	}
+	var charge string
+	var stock, held int
+	err = db.QueryRow("SELECT c.id,v.stock,v.reserved FROM engine.charges c JOIN engine.variants v ON c.shop=v.shop WHERE c.shop=$1 AND c.attempt=$2 AND c.disposition='accepted'", shop, aid).Scan(&charge, &stock, &held)
+	if err != nil || stock != 0 || held != 0 || starts.Load() != 1 {
+		t.Fatal("settlement", err, stock, held)
+	}
+	ok("refund", "", object{"charge": charge, "amount": 11100, "key": "refund1"})
+	run("refund", "refund1")
+	if v := ok("refund-status", "", object{"key": "refund1"}); v["status"] != "success" {
+		t.Fatal("refund", v)
+	}
+	if code, _ := call("refund", "", object{"charge": charge, "amount": 1, "key": "refund2"}); code != 409 {
+		t.Fatal("refund cap")
+	}
+	// Expiry releases once. A late successful charge with no remaining stock
+	// must not mark the original order as paid.
+	put(11000)
+	expiredQuote := ok("quote", sessions[lose.i], dest)["id"]
+	lateResult := ok("checkout", sessions[lose.i], object{"quote": expiredQuote, "provider": "saman", "key": "late"})
+	lateOrder := lateResult["order"].(string)
+	if _, e := db.Exec("UPDATE engine.orders SET expires=now()-interval '1 second' WHERE shop=$1 AND id=$2", shop, lateOrder); e != nil {
+		t.Fatal(e)
+	}
+	run("expire", lateOrder)
+	run("expire", lateOrder)
+	if _, e := db.Exec("UPDATE engine.variants SET stock=0 WHERE shop=$1 AND id='v'", shop); e != nil {
+		t.Fatal(e)
+	}
+	ok("payment-review", "", object{"attempt": lateResult["attempt"], "outcome": "success"})
+	var disposition string
+	if e := db.QueryRow("SELECT disposition FROM engine.charges WHERE shop=$1 AND attempt=$2", shop, lateResult["attempt"]).Scan(&disposition); e != nil || disposition != "stock_unavailable" {
+		t.Fatal("late disposition", disposition, e)
+	}
+	ok("logout", sessions[win.i], object{})
+	if code, _ := call("session", sessions[win.i], object{}); code != 401 {
+		t.Fatal("logout")
+	}
+	if _, err = db.Exec("UPDATE engine.sessions SET expires=$2 WHERE shop=$1", shop, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := checkout(lose.i); code != 401 {
+		t.Fatal("expired session")
+	}
+}
+func TestShopAuthorization(t *testing.T) {
+	s, e := New(nil, Config{PublicURL: "http://localhost:8080", Shops: map[string]Shop{"a": {Key: strings.Repeat("a", 32)}}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	req := httptest.NewRequest("POST", "/v1/products", nil)
+	req.Header.Set("X-Shop-ID", "other")
+	req.Header.Set("Authorization", "Bearer "+strings.Repeat("a", 32))
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 401 {
+		t.Fatal("cross-shop request")
+	}
+}

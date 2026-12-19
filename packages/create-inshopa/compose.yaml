@@ -1,0 +1,60 @@
+x-engine: &engine
+  image: ${INSHOPA_ENGINE_IMAGE:-inshopa-engine:0.1.0}
+  user: "${ENGINE_UID:-10001}:${ENGINE_GID:-10001}"
+  secrets: [pg_password]
+  environment:
+    PGDATABASE: ${PGDATABASE:-engine}
+    ENGINE_CONFIG: /config/engine.json
+    ENGINE_ADDR: ":8080"
+  volumes:
+    - ./engine.json:/config/engine.json:ro
+services:
+  postgres:
+    image: ${ENGINE_POSTGRES_IMAGE:-mirror-docker.runflare.com/library/postgres:18.6}
+    secrets: [pg_password]
+    environment:
+      POSTGRES_DB: ${PGDATABASE:-engine}
+      POSTGRES_USER: engine
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+    volumes:
+      - pg:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "engine", "-d", "${PGDATABASE:-engine}"]
+      interval: 3s
+      timeout: 3s
+      start_period: 5m
+      retries: 20
+  storage:
+    image: ${ENGINE_STORAGE_IMAGE:-mirror-docker.runflare.com/chrislusf/seaweedfs:4.49_large_disk_foundationdb}
+    command: ["mini", "-dir=/data", "-ip=storage", "-ip.bind=0.0.0.0"]
+    volumes:
+      - media:/data
+      - ./filer.toml:/etc/seaweedfs/filer.toml:ro
+    networks: [objects]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 5s
+      timeout: 4s
+      retries: 48
+  migrate:
+    <<: *engine
+    command: ["migrate"]
+    depends_on:
+      postgres: {condition: service_healthy}
+  engine:
+    <<: *engine
+    command: ["serve"]
+    networks: [default, objects]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      storage: {condition: service_healthy}
+    ports: ["127.0.0.1:${ENGINE_PORT:-8080}:8080"]
+networks:
+  objects:
+    internal: true
+volumes:
+  pg:
+  media:
+secrets:
+  pg_password:
+    file: ./pg_password

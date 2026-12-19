@@ -1,0 +1,6 @@
+[leveldb2]
+enabled = true
+dir = "/data/filerldb2"
+
+[foundationdb]
+enabled = false

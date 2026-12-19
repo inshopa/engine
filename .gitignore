@@ -1,3 +1,7 @@
 /graphify-out/
 /coverage.out
 *.test
+
+/.local-check/
+/engine.json
+/pg_password

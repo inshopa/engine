@@ -1,0 +1,32 @@
+{
+  "publicURL": "http://localhost:8080",
+  "shops": {
+    "default": {
+      "key": "",
+      "identityIssuer": "",
+      "shipping": {
+        "OriginProvince": "",
+        "OriginCity": "",
+        "LocalFeeIrr": 0,
+        "OtherFeeIrr": 0,
+        "Coverage": "local"
+      },
+      "cities": {},
+      "gateways": {},
+      "smsKey": "",
+      "smsTemplate": 0,
+      "google": {
+        "clientID": "",
+        "clientSecret": "",
+        "redirectURI": ""
+      }
+    }
+  },
+  "storage": {
+    "endpoint": "http://storage:8333",
+    "region": "us-east-1",
+    "bucket": "products",
+    "accessKey": "",
+    "secretKey": ""
+  }
+}

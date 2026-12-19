@@ -1,0 +1,441 @@
+package host
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/lib/pq"
+	"inshopa.ir/engine/core/payments"
+	"inshopa.ir/engine/providers/bale"
+)
+
+func (r *request) enqueue(kind, key string, due time.Time) error {
+	return r.exec(`INSERT INTO engine.jobs(shop,id,kind,payload,due) VALUES($1,$2,$3,jsonb_build_object('key',$4::text),$5)`, r.shop, kind+"-"+key, kind, key, due)
+}
+func (s *Server) Work(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	slots := make(chan struct{}, 8)
+	shops := make([]string, 0, len(s.Config.Shops))
+	for id := range s.Config.Shops {
+		shops = append(shops, id)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		rows, e := s.DB.QueryContext(ctx, "SELECT shop,kind,payload->>'key' FROM engine.jobs WHERE due<=now() AND shop=ANY($1) ORDER BY due LIMIT 16", pq.Array(shops))
+		if e != nil {
+			continue
+		}
+		for rows.Next() {
+			var shop, kind, key string
+			if rows.Scan(&shop, &kind, &key) != nil {
+				break
+			}
+			cfg, ok := s.Config.Shops[shop]
+			if !ok {
+				continue
+			}
+			select {
+			case slots <- struct{}{}:
+				go func() {
+					defer func() { <-slots }()
+					req, _ := http.NewRequestWithContext(ctx, "POST", "/", nil)
+					r := &request{Server: s, Request: req, shop: shop, config: cfg}
+					r.process(kind, key)
+				}()
+			default:
+			}
+		}
+		rows.Close()
+	}
+}
+
+// Claim before provider I/O. Only status 'new' may start a money operation.
+// A lost response changes the next run to inquiry, never another initiation.
+func (r *request) process(kind, key string) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	original := r.Request
+	defer func() { r.Request = original }()
+	r.Request = r.WithContext(ctx)
+	job := kind + "-" + key
+	var tries int
+	if r.DB.QueryRowContext(ctx, "UPDATE engine.jobs SET tries=tries+1,due=now()+interval '60 seconds' WHERE shop=$1 AND id=$2 AND due<=now() RETURNING tries", r.shop, job).Scan(&tries) != nil {
+		return
+	}
+	done := false
+	switch kind {
+	case "expire":
+		done = r.expire(key) == nil
+	case "payment":
+		done = r.pay(key)
+	case "refund":
+		done = r.refund(key)
+	case "cancel":
+		done = r.cancelGateway(key)
+	}
+	if done {
+		r.DB.ExecContext(ctx, "DELETE FROM engine.jobs WHERE shop=$1 AND id=$2 AND tries=$3", r.shop, job, tries)
+	} else {
+		r.DB.ExecContext(ctx, "UPDATE engine.jobs SET due=now()+make_interval(secs=>$4) WHERE shop=$1 AND id=$2 AND tries=$3 AND due>now()", r.shop, job, tries, 1<<min(tries, 8))
+	}
+}
+func (r *request) load(key string) (operation, string, error) {
+	a := operation{Attempt: key, Shop: r.shop, Callback: r.Config.PublicURL + "/return/" + r.shop + "/" + key}
+	var raw, details []byte
+	var status string
+	e := r.DB.QueryRowContext(r.Context(), `SELECT a.provider,a.order_id,a.status,coalesce(a.reference,''),o.amount,o.snapshot,a.details
+ FROM engine.attempts a JOIN engine.orders o ON o.shop=a.shop AND o.id=a.order_id WHERE a.shop=$1 AND a.id=$2`, r.shop, key).Scan(&a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &raw, &details)
+	if e != nil {
+		return a, status, e
+	}
+	var d struct{ Return url.Values }
+	if json.Unmarshal(raw, &a.Quote) != nil || json.Unmarshal(details, &d) != nil {
+		return a, status, invalid
+	}
+	a.Return = d.Return
+	n, _ := strconv.ParseUint(digest(key)[:14], 16, 64)
+	a.BankOrder = int64(n) + 1
+	return a, status, nil
+}
+func (r *request) pay(key string) bool {
+	ctx := r.Context()
+	a, status, e := r.load(key)
+	if e != nil {
+		return false
+	}
+	if status == "verified" || status == "failed" {
+		return true
+	}
+	g, ok := r.config.Gateways[a.Provider]
+	if !ok {
+		return false
+	}
+	switch status {
+	case "new":
+		res, e := r.DB.ExecContext(ctx, `UPDATE engine.attempts a SET status='unknown' FROM engine.orders o WHERE a.shop=$1 AND a.id=$2 AND a.status='new'
+ AND (o.shop,o.id)=(a.shop,a.order_id) AND o.status='pending' AND o.expires>now()`, r.shop, key)
+		if e != nil {
+			return false
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return true
+		}
+		a.Operation = "start"
+	case "unknown":
+		if !g.Inquiry || g.Endpoint == "" {
+			return true
+		}
+		a.Operation = "inquiry"
+	default:
+		a.Operation = "verify"
+		if len(a.Return) == 0 {
+			if a.Provider == "bale" || a.Provider == "saman" {
+				return true
+			}
+			if a.Provider == "digipay" || a.Provider == "behpardakht" || g.Endpoint != "" && !g.Inquiry {
+				return false
+			}
+			a.Operation = "inquiry"
+		}
+	}
+	a.OperationID = key
+	v, e := g.call(ctx, a)
+	if e != nil {
+		return false
+	}
+	if v.Outcome == "rejected" && a.Operation == "start" {
+		_, e = r.DB.ExecContext(ctx, "UPDATE engine.attempts SET status='failed' WHERE shop=$1 AND id=$2 AND status='unknown'", r.shop, key)
+		return e == nil
+	}
+	if a.Operation == "start" || status == "unknown" {
+		if v.Reference == "" && a.Provider != "bale" {
+			return false
+		}
+		info, _ := json.Marshal(object{"url": v.URL, "form": v.Form})
+		_, e = r.DB.ExecContext(ctx, `UPDATE engine.attempts SET status='pending',reference=nullif($3,''),details=details || $4::jsonb WHERE shop=$1 AND id=$2 AND status='unknown'`, r.shop, key, v.Reference, string(info))
+		if e != nil {
+			return false
+		}
+	}
+	if v.Outcome == "success" || v.Outcome == "failed" {
+		ok, e := r.settle(payments.Evidence{AttemptID: key, Reference: v.Reference, Amount: v.Amount, Outcome: v.Outcome})
+		return e == nil && ok
+	}
+	return false
+}
+func (r *request) paymentInfo(order, attempt string) (any, error) {
+	var raw []byte
+	err := r.DB.QueryRowContext(r.Context(), `SELECT jsonb_build_object('order',o.id,'attempt',a.id,'status',a.status,'order_status',o.status,
+ 'url',case when o.status='pending' and a.status='pending' and o.expires>now() then a.details->'url' end,'form',a.details->'form')
+ FROM engine.attempts a JOIN engine.orders o ON (o.shop,o.id)=(a.shop,a.order_id)
+ WHERE a.shop=$1 AND a.id=$2 AND a.order_id=$3 AND o.buyer=$4`, r.shop, attempt, order, r.buyer).Scan(&raw)
+	return json.RawMessage(raw), err
+}
+func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
+	shop, key := req.PathValue("shop"), req.PathValue("id")
+	r := &request{Server: s, Request: req, shop: shop, config: s.Config.Shops[shop]}
+	req.Body = http.MaxBytesReader(w, req.Body, 16384)
+	a, status, e := r.load(key)
+	if e != nil || req.ParseForm() != nil || a.Provider == "bale" || a.Provider == "saman" {
+		respond(w, nil, invalid)
+		return
+	}
+	if status == "verified" || status == "failed" {
+		respond(w, object{"status": status}, nil)
+		return
+	}
+	if (a.Provider == "digipay" || a.Provider == "behpardakht" || a.Provider == "snapppay") && req.Method != "POST" {
+		respond(w, nil, invalid)
+		return
+	}
+	for _, vs := range req.Form {
+		if len(vs) != 1 {
+			respond(w, nil, invalid)
+			return
+		}
+	}
+	if a.Provider == "zibal" && r.config.Gateways[a.Provider].Endpoint == "" {
+		if e = r.zibalReference(a, status, req.Form, false); e != nil {
+			respond(w, nil, e)
+			return
+		}
+	} else if status != "pending" {
+		respond(w, nil, conflict)
+		return
+	}
+	data, _ := json.Marshal(req.Form)
+	e = r.atomic(func() error {
+		if e := r.exec(`UPDATE engine.attempts SET details=jsonb_set(details,'{return}',$3::jsonb) WHERE shop=$1 AND id=$2 AND status='pending'`, shop, key, string(data)); e != nil {
+			return e
+		}
+		return r.exec("UPDATE engine.jobs SET due=now() WHERE shop=$1 AND id=$2", shop, "payment-"+key)
+	})
+	if e == nil {
+		r.process("payment", key)
+	}
+	respond(w, object{"attempt": key}, e)
+}
+
+func (s *Server) bale(w http.ResponseWriter, req *http.Request) {
+	shop, key := req.PathValue("shop"), req.PathValue("id")
+	g := s.Config.Shops[shop].Gateways["bale"]
+	if g.Secret == "" || !match("Bearer "+g.Secret, req.Header.Get("Authorization")) {
+		respond(w, nil, unauthorized)
+		return
+	}
+	req.Body = http.MaxBytesReader(w, req.Body, 4096)
+	r := &request{Server: s, Request: req, shop: shop}
+	a, status, e := r.load(key)
+	var in struct {
+		Payload, Receipt, Currency string
+		Amount                     int64
+	}
+	if e != nil || a.Provider != "bale" || r.read(&in) != nil {
+		respond(w, nil, invalid)
+		return
+	}
+	payload := key + "." + mac(g.Secret, shop+":"+key)
+	if in.Receipt == "" {
+		var open bool
+		if status != "pending" || s.DB.QueryRowContext(req.Context(), "SELECT status='pending' AND expires>now() FROM engine.orders WHERE shop=$1 AND id=$2", shop, a.Order).Scan(&open) != nil || !open {
+			respond(w, nil, conflict)
+			return
+		}
+		respond(w, object{"payload": payload, "currency": "IRR", "amount": a.Amount}, nil)
+		return
+	}
+	if !match(payload, in.Payload) || !bale.ValidReceipt(in.Amount, a.Amount, in.Currency, in.Receipt) || (status != "pending" && status != "verified") {
+		respond(w, nil, invalid)
+		return
+	}
+	done, e := r.settle(payments.Evidence{AttemptID: key, Outcome: "success", Reference: "bale:" + in.Receipt, Amount: a.Amount})
+	respond(w, object{"recorded": done}, e)
+}
+
+func (r *request) admin(action string) (any, error) {
+	if action == "orders-admin" {
+		return r.listOrders("")
+	}
+	var in struct {
+		Charge, Key, Attempt, Outcome, TrackID string
+		Amount                                 int64
+	}
+	if r.read(&in) != nil {
+		return nil, invalid
+	}
+	ctx := r.Context()
+	if action == "zibal-recover" {
+		a, status, e := r.load(in.Attempt)
+		if e != nil || a.Provider != "zibal" || status != "unknown" {
+			return nil, conflict
+		}
+		if e = r.zibalReference(a, status, url.Values{"trackId": {in.TrackID}}, true); e != nil {
+			return nil, e
+		}
+		r.process("payment", a.Attempt)
+		return object{"attempt": a.Attempt}, nil
+	}
+	if action == "payment-review" {
+		a, status, e := r.load(in.Attempt)
+		if e != nil || a.Provider != "saman" || !r.config.Gateways["saman"].Sandbox || status != "pending" {
+			return nil, invalid
+		}
+		return r.settle(payments.Evidence{AttemptID: in.Attempt, Outcome: in.Outcome, Reference: a.Reference, Amount: a.Amount})
+	}
+	if !identifier.MatchString(in.Key) {
+		return nil, invalid
+	}
+	if action == "refund-confirm" {
+		if in.Outcome != "success" && in.Outcome != "failed" {
+			return nil, invalid
+		}
+		err := r.atomic(func() error {
+			return r.exec("UPDATE engine.refunds SET status=$3 WHERE shop=$1 AND id=$2 AND status IN ('manual',$3)", r.shop, in.Key, in.Outcome)
+		})
+		return object{"status": in.Outcome}, err
+	}
+	if action == "refund-status" {
+		var status string
+		e := r.DB.QueryRowContext(ctx, "SELECT status FROM engine.refunds WHERE shop=$1 AND id=$2", r.shop, in.Key).Scan(&status)
+		return object{"status": status}, e
+	}
+	if in.Amount <= 0 {
+		return nil, invalid
+	}
+	err := r.atomic(func() error {
+		var limit, used int64
+		var provider string
+		if e := r.tx.QueryRowContext(ctx, `SELECT c.amount,a.provider FROM engine.charges c JOIN engine.attempts a ON (a.shop,a.id)=(c.shop,c.attempt)
+ WHERE c.shop=$1 AND c.id=$2 FOR UPDATE OF c`, r.shop, in.Charge).Scan(&limit, &provider); e != nil {
+			return e
+		}
+		var old string
+		var amount int64
+		e := r.tx.QueryRowContext(ctx, "SELECT charge,amount FROM engine.refunds WHERE shop=$1 AND id=$2", r.shop, in.Key).Scan(&old, &amount)
+		if e == nil {
+			if old != in.Charge || amount != in.Amount {
+				return conflict
+			}
+			return nil
+		}
+		if e != sql.ErrNoRows {
+			return e
+		}
+		if e = r.tx.QueryRowContext(ctx, "SELECT coalesce(sum(amount),0) FROM engine.refunds WHERE shop=$1 AND charge=$2 AND status!='failed'", r.shop, in.Charge).Scan(&used); e != nil {
+			return e
+		}
+		if in.Amount > limit-used {
+			return conflict
+		}
+		gateway := r.config.Gateways[provider]
+		state := "manual"
+		if gateway.Endpoint != "" && gateway.Refund {
+			state = "new"
+		}
+		if e = r.exec("INSERT INTO engine.refunds VALUES ($1,$2,$3,$4,$5)", r.shop, in.Key, in.Charge, in.Amount, state); e != nil {
+			return e
+		}
+		if state == "new" {
+			return r.enqueue("refund", in.Key, time.Now())
+		}
+		return nil
+	})
+	return object{"refund": in.Key}, err
+}
+
+// Cancellation is local first. Keep payment reconciliation independent so
+// a late capture is still recorded and can be refunded.
+func (r *request) cancelGateway(key string) bool {
+	a, status, e := r.load(key)
+	if e != nil {
+		return false
+	}
+	if status == "new" || status == "verified" || status == "failed" {
+		return true
+	}
+	g := r.config.Gateways[a.Provider]
+	if g.Endpoint == "" || !g.Cancel {
+		return false
+	}
+	if status == "unknown" {
+		return !g.Inquiry
+	}
+	a.OperationID = "cancel:" + key
+	a.Return = nil
+	var claimed string
+	e = r.DB.QueryRowContext(r.Context(), `UPDATE engine.attempts SET details=jsonb_set(details,'{cancellation}','"unknown"')
+ WHERE shop=$1 AND id=$2 AND status='pending' AND NOT details ? 'cancellation' RETURNING id`, r.shop, key).Scan(&claimed)
+	switch e {
+	case nil:
+		a.Operation = "cancel"
+	case sql.ErrNoRows:
+		if !g.Inquiry {
+			return true
+		}
+		a.Operation = "cancel-inquiry"
+	default:
+		return false
+	}
+	v, e := g.custom(r.Context(), a)
+	if e != nil || v.Outcome != "success" && v.Outcome != "failed" {
+		return false
+	}
+	_, e = r.DB.ExecContext(r.Context(), `UPDATE engine.attempts SET details=jsonb_set(details,'{cancellation}',to_jsonb($3::text)) WHERE shop=$1 AND id=$2`, r.shop, key, v.Outcome)
+	return e == nil
+}
+
+func (r *request) refund(key string) bool {
+	ctx := r.Context()
+	var attempt, status string
+	var amount int64
+	if r.DB.QueryRowContext(ctx, `SELECT c.attempt,f.status,f.amount FROM engine.refunds f JOIN engine.charges c ON (c.shop,c.id)=(f.shop,f.charge) WHERE f.shop=$1 AND f.id=$2`, r.shop, key).Scan(&attempt, &status, &amount) != nil {
+		return false
+	}
+	a, _, e := r.load(attempt)
+	if e != nil {
+		return false
+	}
+	g := r.config.Gateways[a.Provider]
+	if g.Endpoint == "" || !g.Refund {
+		return false
+	}
+	a.OperationID = fmt.Sprintf("refund:%s", key)
+	a.Amount = amount
+	a.Return = nil
+	switch status {
+	case "new":
+		result, e := r.DB.ExecContext(ctx, "UPDATE engine.refunds SET status='unknown' WHERE shop=$1 AND id=$2 AND status='new'", r.shop, key)
+		if e != nil {
+			return false
+		}
+		if n, _ := result.RowsAffected(); n != 1 {
+			return false
+		}
+		a.Operation = "refund"
+	case "unknown":
+		if !g.Inquiry {
+			return true
+		}
+		a.Operation = "refund-inquiry"
+	default:
+		return true
+	}
+	v, e := g.custom(ctx, a)
+	if e != nil || v.Outcome != "success" && v.Outcome != "failed" {
+		return false
+	}
+	_, e = r.DB.ExecContext(ctx, "UPDATE engine.refunds SET status=$3 WHERE shop=$1 AND id=$2 AND status='unknown'", r.shop, key, v.Outcome)
+	return e == nil
+}

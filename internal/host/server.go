@@ -1,0 +1,226 @@
+// Package host binds the shared core to a standalone PostgreSQL installation.
+package host
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"inshopa.ir/engine/core/orders"
+	"inshopa.ir/engine/providers/googleauth"
+	"inshopa.ir/engine/providers/smsir"
+)
+
+type Config struct {
+	PublicURL string
+	Shops     map[string]Shop
+	Storage   Storage
+}
+type Shop struct {
+	Key            string
+	IdentityIssuer string
+	Shipping       orders.ReadShippingRecord
+	Cities         map[string][]string
+	Gateways       map[string]Gateway
+	Google         googleauth.Client
+	SMSKey         string
+	SMSTemplate    int
+}
+type Server struct {
+	DB      *sql.DB
+	Config  Config
+	storage *objects
+}
+type request struct {
+	*Server
+	*http.Request
+	shop   string
+	config Shop
+	buyer  string
+	tx     *sql.Tx
+}
+type object = map[string]any
+
+var invalid = errors.New("invalid request")
+var unauthorized = errors.New("unauthorized")
+var conflict = errors.New("conflict")
+var identifier = regexp.MustCompile("^[a-zA-Z0-9_-]{1,100}$")
+
+func id() string               { return rand.Text() }
+func digest(raw string) string { b := sha256.Sum256([]byte(raw)); return hex.EncodeToString(b[:]) }
+func match(a, b string) bool   { return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
+func trusted(raw string) bool {
+	u, e := url.Parse(raw)
+	return e == nil && u.User == nil && u.Hostname() != "" && (u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))
+}
+func New(db *sql.DB, c Config) (*Server, error) {
+	if !trusted(c.PublicURL) || strings.HasSuffix(c.PublicURL, "/") || len(c.Shops) == 0 {
+		return nil, invalid
+	}
+	seen := map[string]bool{}
+	for name, shop := range c.Shops {
+		if !identifier.MatchString(name) || len(shop.Key) < 32 || seen[shop.Key] {
+			return nil, fmt.Errorf("each shop requires a unique key of at least 32 bytes")
+		}
+		seen[shop.Key] = true
+		for k, g := range shop.Gateways {
+			if !identifier.MatchString(k) || !g.valid(k) {
+				return nil, fmt.Errorf("gateway settings for %s", k)
+			}
+		}
+	}
+	s := &Server{DB: db, Config: c}
+	if c.Storage.Bucket != "" {
+		s.storage = newObjects(c.Storage)
+	}
+	return s, nil
+}
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		if s.DB.PingContext(r.Context()) != nil {
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("POST /v1/{action}", s.handle)
+	mux.HandleFunc("GET /return/{shop}/{id}", s.callback)
+	mux.HandleFunc("POST /return/{shop}/{id}", s.callback)
+	mux.HandleFunc("POST /bale/{shop}/{id}", s.bale)
+	return mux
+}
+func respond(w http.ResponseWriter, v any, e error) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if e != nil {
+		code := 500
+		switch {
+		case errors.Is(e, unauthorized):
+			code = 401
+		case errors.Is(e, invalid):
+			code = 400
+		case errors.Is(e, sql.ErrNoRows):
+			code = 404
+		case errors.Is(e, conflict):
+			code = 409
+		default:
+			log.Printf("engine request failed (%T)", e)
+		}
+		w.WriteHeader(code)
+		v = object{"error": http.StatusText(code)}
+	}
+	json.NewEncoder(w).Encode(v)
+}
+func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	shop := r.Header.Get("X-Shop-ID")
+	if shop == "" {
+		var count int
+		if err := s.DB.QueryRowContext(r.Context(), "SELECT count(*), coalesce(min(id),'') FROM engine.shops").Scan(&count, &shop); err != nil || count != 1 {
+			respond(w, nil, invalid)
+			return
+		}
+	}
+	cfg, ok := s.Config.Shops[shop]
+	if !ok || !match("Bearer "+cfg.Key, r.Header.Get("Authorization")) {
+		respond(w, nil, unauthorized)
+		return
+	}
+	q := &request{Server: s, Request: r, config: cfg, shop: shop}
+	v, e := q.route(r.PathValue("action"))
+	respond(w, v, e)
+}
+func (r *request) read(v any) error {
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil || d.Decode(&struct{}{}) != io.EOF {
+		return invalid
+	}
+	return nil
+}
+func (r *request) atomic(fn func() error) error {
+	tx, e := r.DB.BeginTx(r.Context(), nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	r.tx = tx
+	defer func() { r.tx = nil }()
+	if e = fn(); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+func (r *request) exec(query string, args ...any) error {
+	result, e := r.tx.ExecContext(r.Context(), query, args...)
+	if e != nil {
+		return e
+	}
+	n, e := result.RowsAffected()
+	if e == nil && n == 0 {
+		return conflict
+	}
+	return e
+}
+func (r *request) route(action string) (any, error) {
+	switch action {
+	case "shop":
+		return object{"id": r.shop}, nil
+	case "login", "otp", "verify", "google", "google-return", "identity", "logout", "password", "session":
+		return r.auth(action)
+	case "products", "product", "upload", "media":
+		return r.catalog(action)
+	case "refund", "refund-confirm", "refund-status", "orders-admin", "payment-review", "zibal-recover":
+		return r.admin(action)
+	case "cart", "quote", "checkout", "orders", "cancel":
+		if e := r.requireBuyer(); e != nil {
+			return nil, e
+		}
+		return r.commerce(action)
+	}
+	return nil, sql.ErrNoRows
+}
+func (r *request) requireBuyer() error {
+	if e := r.DB.QueryRowContext(r.Context(), "SELECT buyer FROM engine.sessions WHERE shop=$1 AND digest=$2 AND expires>now()", r.shop, digest(r.Header.Get("X-Session"))).Scan(&r.buyer); e != nil {
+		return unauthorized
+	}
+	return nil
+}
+func (r *request) issue(buyer string) (any, error) {
+	token := id()
+	until := time.Now().UTC().Add(24 * time.Hour)
+	_, e := r.DB.ExecContext(r.Context(), "INSERT INTO engine.sessions VALUES ($1,$2,$3,$4)", r.shop, digest(token), buyer, until)
+	return object{"session": token, "buyer": buyer, "expires": until}, e
+}
+func (s Shop) sms() (*smsir.Client, error) { return smsir.New(s.SMSKey, s.SMSTemplate) }
+func (s *Server) Run(ctx context.Context, addr string) error {
+	h := &http.Server{Handler: s.Handler(), Addr: addr, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: 60 * time.Second}
+	go func() {
+		<-ctx.Done()
+		stop, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		h.Shutdown(stop)
+	}()
+	go s.Work(ctx)
+	e := h.ListenAndServe()
+	if errors.Is(e, http.ErrServerClosed) {
+		return nil
+	}
+	return e
+}
+
+func ValidShopID(s string) bool { return identifier.MatchString(s) }
