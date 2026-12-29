@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/core/orders"
 	"inshopa.ir/engine/providers/googleauth"
 	"inshopa.ir/engine/providers/smsir"
@@ -30,14 +31,15 @@ type Config struct {
 	Storage   Storage
 }
 type Shop struct {
-	Key            string
-	IdentityIssuer string
-	Shipping       orders.ReadShippingRecord
-	Cities         map[string][]string
-	Gateways       map[string]Gateway
-	Google         googleauth.Client
-	SMSKey         string
-	SMSTemplate    int
+	Key              string
+	IdentityIssuer   string
+	Shipping         orders.ReadShippingRecord
+	Cities           map[string][]string
+	Gateways         map[string]Gateway
+	PreviousGateways map[string][]Gateway
+	Google           googleauth.Client
+	SMSKey           string
+	SMSTemplate      int
 }
 type Server struct {
 	DB      *sql.DB
@@ -45,6 +47,8 @@ type Server struct {
 	storage *objects
 }
 type request struct {
+	commercepg.Store
+	scope, commerceBuyer string
 	*Server
 	*http.Request
 	shop   string
@@ -59,6 +63,13 @@ var unauthorized = errors.New("unauthorized")
 var conflict = errors.New("conflict")
 var identifier = regexp.MustCompile("^[a-zA-Z0-9_-]{1,100}$")
 
+func uuid() string {
+	var b [16]byte
+	rand.Read(b[:])
+	b[6] = b[6]&15 | 64
+	b[8] = b[8]&63 | 128
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
 func id() string               { return rand.Text() }
 func digest(raw string) string { b := sha256.Sum256([]byte(raw)); return hex.EncodeToString(b[:]) }
 func match(a, b string) bool   { return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
@@ -86,10 +97,16 @@ func New(db *sql.DB, c Config) (*Server, error) {
 	if c.Storage.Bucket != "" {
 		s.storage = newObjects(c.Storage)
 	}
+	if db != nil {
+		if err := s.bootstrap(); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
 }
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	s.management(mux)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		if s.DB.PingContext(r.Context()) != nil {
 			w.WriteHeader(503)
@@ -159,7 +176,8 @@ func (r *request) atomic(fn func() error) error {
 	}
 	defer tx.Rollback()
 	r.tx = tx
-	defer func() { r.tx = nil }()
+	r.Store = commercepg.New(tx)
+	defer func() { r.tx = nil; r.Store = commercepg.Store{} }()
 	if e = fn(); e != nil {
 		return e
 	}
@@ -182,11 +200,11 @@ func (r *request) route(action string) (any, error) {
 		return object{"id": r.shop}, nil
 	case "login", "otp", "verify", "google", "google-return", "identity", "logout", "password", "session":
 		return r.auth(action)
-	case "products", "product", "upload", "media":
+	case "products", "upload", "media":
 		return r.catalog(action)
-	case "refund", "refund-confirm", "refund-status", "orders-admin", "payment-review", "zibal-recover":
+	case "refund", "refund-confirm", "refund-status", "payment-review", "zibal-recover":
 		return r.admin(action)
-	case "cart", "quote", "checkout", "orders", "cancel":
+	case "cart", "quote", "checkout", "orders", "cancel", "request-refund":
 		if e := r.requireBuyer(); e != nil {
 			return nil, e
 		}

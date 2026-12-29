@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/core/catalog"
 	"io"
 	"net/http"
@@ -32,91 +32,43 @@ func InitBucket(ctx context.Context, c Storage) error {
 	return e
 }
 
-type variant struct {
-	ID, Title    string
-	Price, Stock int64
-}
-type product struct {
-	ID, Title string
-	Published bool
-	Media     []string
-	Variants  []variant
-}
-
-type publicCatalog struct {
-	r       *request
-	details map[string]object
-}
-
-func (store publicCatalog) ListPublicProducts(ctx context.Context, in catalog.ListPublicProductsInput) ([]catalog.ListPublicProductsRecord, error) {
-	rows, err := store.r.DB.QueryContext(ctx, `SELECT p.id,p.shop,p.title,p.media,min(v.price),min(v.price)<>max(v.price),
- jsonb_agg(jsonb_build_object('id',v.id,'title',v.title,'price',v.price,'available',v.stock-v.reserved) ORDER BY v.id)
- FROM engine.products p JOIN engine.variants v ON (v.shop,v.product)=(p.shop,p.id)
- WHERE p.shop=$1 AND p.published GROUP BY p.shop,p.id ORDER BY p.id LIMIT $2 OFFSET $3`, in.ShopID, in.PageLimit, in.PageOffset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var values []catalog.ListPublicProductsRecord
-	for rows.Next() {
-		x := catalog.ListPublicProductsRecord{Status: "published"}
-		var media, variants []byte
-		if err = rows.Scan(&x.ID, &x.ShopID, &x.Title, &media, &x.DisplayPriceIrr, &x.PriceVaries, &variants); err != nil {
-			return nil, err
-		}
-		values = append(values, x)
-		store.details[x.ID] = object{"media": json.RawMessage(media), "variants": json.RawMessage(variants)}
-	}
-	return values, rows.Err()
-}
 func (r *request) catalog(action string) (any, error) {
 	ctx := r.Context()
 	if action == "products" {
-		store := publicCatalog{r, map[string]object{}}
-		items, _, err := catalog.Public(ctx, store, catalog.ListPublicProductsInput{ShopID: r.shop, PageLimit: 2147483647})
-		if err != nil {
-			return nil, err
+		var shop string
+		if e := r.DB.QueryRowContext(ctx, "SELECT commerce_id FROM shops WHERE id=$1", r.shop).Scan(&shop); e != nil {
+			return nil, e
+		}
+		store := commercepg.New(r.DB)
+		items, _, e := catalog.Public(ctx, store, catalog.ListPublicProductsInput{ShopID: shop, PageLimit: 2147483647})
+		if e != nil {
+			return nil, e
 		}
 		out := make([]object, 0, len(items))
 		for _, item := range items {
-			row := store.details[item.ID]
-			row["id"], row["title"], row["price"], row["priceVaries"] = item.ID, item.Title, item.DisplayPriceIRR, item.PriceVaries
-			out = append(out, row)
+			variants, e := catalog.Variants(ctx, store, shop, item.ID, true)
+			if e != nil {
+				return nil, e
+			}
+			images, e := r.images(ctx, shop, item.ID)
+			if e != nil {
+				return nil, e
+			}
+			media := make([]string, 0, len(images))
+			for _, im := range images {
+				media = append(media, r.Config.PublicURL+im.URL)
+			}
+			values := make([]object, 0, len(variants))
+			for _, v := range variants {
+				labels := []string{}
+				for _, opt := range v.OptionValues {
+					labels = append(labels, opt.ValueLabel)
+				}
+				values = append(values, object{"id": v.ID, "price": v.PriceIRR, "available": v.StockAvailable, "title": strings.Join(labels, " / ")})
+			}
+			out = append(out, object{"id": item.ID, "title": item.Title, "price": item.DisplayPriceIRR, "priceVaries": item.PriceVaries, "media": media, "variants": values})
 		}
 		return out, nil
-	}
-	if action == "product" {
-		var p product
-		if r.read(&p) != nil || !identifier.MatchString(p.ID) || strings.TrimSpace(p.Title) == "" || len(p.Variants) == 0 {
-			return nil, invalid
-		}
-		if p.Media == nil {
-			p.Media = []string{}
-		}
-		for _, key := range p.Media {
-			if !identifier.MatchString(key) {
-				return nil, invalid
-			}
-		}
-		m, _ := json.Marshal(p.Media)
-		e := r.atomic(func() error {
-			if err := r.exec(`INSERT INTO engine.products VALUES ($1,$2,$3,$4,$5)
- ON CONFLICT(shop,id) DO UPDATE SET title=excluded.title,published=excluded.published,media=excluded.media`, r.shop, p.ID, p.Title, p.Published, string(m)); err != nil {
-				return err
-			}
-			for _, v := range p.Variants {
-				if !identifier.MatchString(v.ID) || v.Price <= 0 || v.Price > 1e12 || v.Stock < 0 {
-					return invalid
-				}
-				if err := r.exec(`INSERT INTO engine.variants(shop,id,product,title,price,stock) VALUES($1,$2,$3,$4,$5,$6)
- ON CONFLICT(shop,id) DO UPDATE SET title=excluded.title,price=excluded.price,stock=excluded.stock
- WHERE engine.variants.product=excluded.product AND engine.variants.reserved<=excluded.stock`, r.shop, v.ID, p.ID, v.Title, v.Price, v.Stock); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		return object{"id": p.ID}, e
 	}
 	var in struct{ Key, Data string }
 	if r.storage == nil || r.read(&in) != nil {

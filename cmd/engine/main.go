@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"database/sql"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,7 +44,7 @@ func run(ctx context.Context, args []string) error {
 		}
 		dsn = (&url.URL{Scheme: "postgres", Host: "postgres", Path: "/" + databaseName, User: url.UserPassword("engine", strings.TrimSpace(string(pass))), RawQuery: "sslmode=disable"}).String()
 	}
-	db, err := sql.Open("postgres", dsn)
+	db, err := database.Open(dsn)
 	if err != nil {
 		return err
 	}
@@ -52,6 +52,12 @@ func run(ctx context.Context, args []string) error {
 	db.SetMaxOpenConns(20)
 	switch args[0] {
 	case "migrate":
+		if len(args) == 2 {
+			return database.Run(ctx, db, args[1])
+		}
+		if len(args) != 1 {
+			return errors.New("invalid migration arguments")
+		}
 		return database.Migrate(ctx, db)
 	case "shops":
 		if len(args) == 4 && args[1] == "create" {
@@ -90,6 +96,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		return rows.Err()
 	case "serve", "worker":
+		if err = database.Run(ctx, db, "status"); err != nil {
+			return err
+		}
 	default:
 		return errors.New("unknown command")
 	}

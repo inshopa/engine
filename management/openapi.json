@@ -1,0 +1,4773 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Inshopa seller management API",
+    "version": "0.2.0",
+    "description": "The host authenticates the shop. Standalone uses a server-side shop key. Credential provisioning, gateway policy and storage depend on the host."
+  },
+  "security": [
+    {
+      "ShopKey": []
+    }
+  ],
+  "paths": {
+    "/v1/shops/{shopId}/products": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "ownerProducts",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "List owned products",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "products": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SellerListProduct"
+                      }
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "products",
+                    "limit",
+                    "offset"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "description": "Optional product states; repeat the parameter to include more than one. Omit for all states.",
+            "style": "form",
+            "explode": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "draft",
+                  "published",
+                  "archived"
+                ]
+              }
+            }
+          },
+          {
+            "name": "featured",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Positive weights only, descending by weight then existing catalog order. Public results remain published-only."
+          }
+        ],
+        "x-error-codes": [
+          "INVALID_STATUS"
+        ]
+      },
+      "post": {
+        "operationId": "createProduct",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Create product and single default variant",
+        "responses": {
+          "201": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "product": {
+                      "$ref": "#/components/schemas/Product"
+                    },
+                    "default_variant": {
+                      "$ref": "#/components/schemas/Variant"
+                    }
+                  },
+                  "required": [
+                    "product",
+                    "default_variant"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductCreateRequest"
+              }
+            }
+          }
+        },
+        "x-error-codes": [
+          "INVALID_PRODUCT",
+          "PRODUCT_LIMIT_REACHED"
+        ]
+      }
+    },
+    "/v1/shops/{shopId}/products/bulk-create": {
+      "parameters": [],
+      "post": {
+        "operationId": "bulkCreateProducts",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Create simple draft products atomically within remaining shop capacity",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "products"
+                ],
+                "properties": {
+                  "products": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 500,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "title",
+                        "price_irr",
+                        "stock_available"
+                      ],
+                      "properties": {
+                        "title": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "price_irr": {
+                          "type": "integer",
+                          "format": "int64",
+                          "minimum": 0,
+                          "maximum": 1000000000000
+                        },
+                        "stock_available": {
+                          "type": "integer",
+                          "format": "int64",
+                          "minimum": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "All drafts and default variants created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "created_products"
+                  ],
+                  "properties": {
+                    "created_products": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/shops/{shopId}/products/bulk-edit": {
+      "parameters": [],
+      "post": {
+        "operationId": "bulkEditCatalog",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Atomically edit prices, available stock and publication status",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkCatalogEdit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Entire batch committed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "updated_products",
+                    "updated_variants"
+                  ],
+                  "properties": {
+                    "updated_products": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "updated_variants": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/shops/{shopId}/products/{productId}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "productId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "ownerProduct",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Read owned product with catalog detail",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateProduct",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Update product metadata/publication",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Product"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductUpdateRequest"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "archiveProduct",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Archive product",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "archived": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "archived"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/shops/{shopId}/products/{productId}/options": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "productId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getProductOptions",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Read stable option/value definitions",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "options": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ProductOption"
+                      }
+                    }
+                  },
+                  "required": [
+                    "options"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateProductOptions",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Append or relabel option/value definitions",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "options": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ProductOption"
+                      }
+                    }
+                  },
+                  "required": [
+                    "options"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "options": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ProductOptionInput"
+                    },
+                    "maxItems": 5
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-error-codes": [
+          "OPTION_LIMIT_REACHED",
+          "INVALID_OPTIONS",
+          "VARIANT_STRUCTURE_LOCKED",
+          "OPTION_VALUE_LIMIT_REACHED"
+        ]
+      }
+    },
+    "/v1/shops/{shopId}/products/{productId}/variants": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "productId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listProductVariants",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "List owned variants with held stock",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "variants": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Variant"
+                      }
+                    }
+                  },
+                  "required": [
+                    "variants"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createProductVariant",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Create exact stable option combination",
+        "responses": {
+          "201": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Variant"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VariantCreateRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/shops/{shopId}/products/{productId}/variants/{variantId}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "productId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "variantId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getProductVariant",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Read owned variant and option labels",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "variant": {
+                      "$ref": "#/components/schemas/Variant"
+                    },
+                    "option_labels": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "variant",
+                    "option_labels"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateProductVariant",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Edit variant price/available stock/SKU/lifecycle",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Variant"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VariantUpdateRequest"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "archiveProductVariant",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Archive variant preserving purchase identity",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "archived": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "archived"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/shops/{shopId}/products/{productId}/images/{imageId}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "productId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "imageId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "patch": {
+        "operationId": "updateProductImage",
+        "tags": [
+          "Media"
+        ],
+        "summary": "Move an attached image first or change its alternative text",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "cover"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "cover": {
+                        "type": "boolean",
+                        "const": true
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "alt_text",
+                      "expected"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "alt_text": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "expected": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Saved"
+          },
+          "409": {
+            "description": "Image or alternative text changed"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "removeProductImage",
+        "tags": [
+          "Media"
+        ],
+        "summary": "Remove owned image and processed local object",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "deleted": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "deleted"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/shops/{shopId}/products/{productId}/convert-to-simple": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "productId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "convertProductToSimple",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Convert a choice product to its original simple variant",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SimpleConversionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Conversion recorded or safe retry/no-op, with current state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimpleConversion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/shops/{shopId}/products/{productId}/image-uploads": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "productId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "prepareImageUpload",
+        "tags": [
+          "Media"
+        ],
+        "summary": "Reserve local image upload slot",
+        "responses": {
+          "201": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageUpload"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-error-codes": [
+          "IMAGE_LIMIT_REACHED",
+          "STORAGE_LIMIT_REACHED",
+          "MEDIA_PROVIDER_REQUIRED"
+        ]
+      }
+    },
+    "/v1/shops/{shopId}/products/{productId}/images": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "productId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "attachProcessedImage",
+        "tags": [
+          "Media"
+        ],
+        "summary": "Attach validated owned upload to product",
+        "responses": {
+          "201": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductImage"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "upload_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                },
+                "required": [
+                  "upload_id"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/shops/{shopId}/products/{productId}/stock-alerts": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "productId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getStockAlertRules",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Read owner-only active variant thresholds",
+        "responses": {
+          "200": {
+            "description": "Active variant rules"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/shops/{shopId}/products/{productId}/variants/{variantId}/stock-alert": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "productId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "variantId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "setStockAlertRule",
+        "tags": [
+          "Catalog"
+        ],
+        "summary": "Set an opt-in low-stock threshold",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "threshold",
+                  "enabled"
+                ],
+                "properties": {
+                  "threshold": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9223372036854775807
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Rule and any resulting event committed"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/shops/{shopId}/orders": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listSellerOrders",
+        "tags": [
+          "Orders"
+        ],
+        "summary": "List orders for owned shop",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "orders": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/OrderSummary"
+                      }
+                    }
+                  },
+                  "required": [
+                    "orders"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "x-website-scopes": [
+          "shop:orders:read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ]
+      }
+    },
+    "/v1/shops/{shopId}/orders/{orderId}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "orderId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getSellerOrder",
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Read owned-shop order and immutable item IDs",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Order"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/shops/{shopId}/orders/{orderId}/fulfillment": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "orderId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "patch": {
+        "operationId": "updateFulfillment",
+        "tags": [
+          "Orders"
+        ],
+        "summary": "Advance manual fulfillment and tracking",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Order"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FulfillmentRequest"
+              }
+            }
+          }
+        },
+        "x-error-codes": [
+          "FULFILLMENT_CHANGED",
+          "EDIT_SNAPSHOT_REQUIRED",
+          "FULFILLMENT_NOT_ALLOWED",
+          "ORDER_REFUNDED",
+          "INVALID_FULFILLMENT",
+          "SHIPMENT_ON_HOLD"
+        ]
+      }
+    },
+    "/v1/shops/{shopId}/refund-requests": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listSellerRefunds",
+        "tags": [
+          "Refunds"
+        ],
+        "summary": "Read owned shop refund workflow/deadline state",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/RefundRequest"
+                      }
+                    },
+                    "next_offset": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "next_offset"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Offset"
+          }
+        ]
+      }
+    },
+    "/v1/shops/{shopId}/refund-requests/{refundId}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "refundId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "patch": {
+        "operationId": "updateSellerRefund",
+        "tags": [
+          "Refunds"
+        ],
+        "summary": "Respond, approve/reject, or record actual seller return",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "refund": {
+                      "$ref": "#/components/schemas/RefundRequest"
+                    },
+                    "outcome_id": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "replayed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "refund",
+                    "outcome_id",
+                    "replayed"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefundUpdate"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128
+            },
+            "description": "REQUIRED for action=record_return; ignored for other actions.8–128 printable nonspace ASCII characters."
+          }
+        ],
+        "x-error-codes": [
+          "REFUND_APPROVAL_REQUIRED",
+          "REFUND_AMOUNT_EXCEEDED",
+          "CANCELLATION_APPROVAL_FINAL",
+          "RESTOCK_EXCEEDED",
+          "RESTOCK_NOT_CONSUMED",
+          "REFUND_REFERENCE_CONFLICT",
+          "IDEMPOTENCY_CONFLICT"
+        ]
+      }
+    },
+    "/v1/shops/{shopId}/shipping": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getShipping",
+        "tags": [
+          "Shops"
+        ],
+        "summary": "Read seller shipping settings",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Shipping"
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "configured": {
+                          "type": "boolean",
+                          "const": false
+                        }
+                      },
+                      "required": [
+                        "configured"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "setShipping",
+        "tags": [
+          "Shops"
+        ],
+        "summary": "Set origin, coverage and two order fees",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Shipping"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShippingUpdate"
+              }
+            }
+          }
+        },
+        "x-error-codes": [
+          "EDIT_SNAPSHOT_REQUIRED",
+          "SHIPPING_CHANGED",
+          "INVALID_SHIPPING"
+        ]
+      }
+    },
+    "/v1/shops/{shopId}/gateway-versions": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listGatewayVersions",
+        "tags": [
+          "Shops"
+        ],
+        "summary": "Read masked immutable gateway versions",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "payment_methods": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "provider",
+                          "enabled",
+                          "version_id",
+                          "status"
+                        ],
+                        "properties": {
+                          "provider": {
+                            "type": "string",
+                            "enum": [
+                              "zibal",
+                              "zarinpal",
+                              "saman",
+                              "behpardakht",
+                              "sadad",
+                              "parsian",
+                              "pasargad",
+                              "irankish",
+                              "payping",
+                              "digipay",
+                              "torobpay",
+                              "snapppay",
+                              "bale"
+                            ]
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "version_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "pending",
+                              "test_ready",
+                              "approved",
+                              "connected"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "gateway_versions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/GatewayVersion"
+                      }
+                    },
+                    "expected_hostname": {
+                      "type": "string",
+                      "format": "hostname",
+                      "description": "Current reserved slug plus configured platform hostname; never inferred from dedicated_domain."
+                    },
+                    "capabilities": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "local_gateway_testing": {
+                          "type": "boolean",
+                          "description": "Always explicit. True only for configured mock payments in a permitted local/test environment with MOCK_PROVIDERS=true; retained mutation checks still apply."
+                        },
+                        "snapppay_stage_allowed": {
+                          "type": "boolean"
+                        },
+                        "zibal_sandbox_testing": {
+                          "type": "boolean",
+                          "description": "Always explicit. True only for configured zibal_sandbox in local/test. Uses the provider's shared test merchant and never approves a live seller gateway."
+                        },
+                        "payment_provider": {
+                          "type": "string",
+                          "enum": [
+                            "mock",
+                            "zibal_sandbox",
+                            "zibal"
+                          ]
+                        },
+                        "self_service_connection": {
+                          "type": "boolean",
+                          "description": "True only for configured normal Zibal on an HTTPS nonlocalhost host. Live POST additionally requires explicit seller responsibility confirmation."
+                        },
+                        "enamad_required": {
+                          "type": "boolean",
+                          "const": false,
+                          "description": "The Enamad profile is optional for payment."
+                        },
+                        "enamad_ready": {
+                          "type": "boolean",
+                          "description": "Current owner/host/mode-bound seller declaration, not independent issuer verification."
+                        }
+                      },
+                      "required": [
+                        "local_gateway_testing",
+                        "zibal_sandbox_testing",
+                        "payment_provider",
+                        "self_service_connection",
+                        "enamad_required",
+                        "enamad_ready"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "payment_methods",
+                    "gateway_versions",
+                    "expected_hostname",
+                    "capabilities"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createGatewayVersion",
+        "tags": [
+          "Shops"
+        ],
+        "summary": "Create immutable seller gateway version",
+        "responses": {
+          "201": {
+            "description": "Success",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestID"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayCreated"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayRequest"
+              }
+            }
+          }
+        },
+        "x-error-codes": [
+          "INVALID_GATEWAY",
+          "MOCK_DISABLED",
+          "GATEWAY_RESPONSIBILITY_REQUIRED",
+          "GATEWAY_CONNECTION_UNAVAILABLE",
+          "FRESH_AUTH_REQUIRED"
+        ],
+        "description": "On standalone instances the operator provisions credentials in server configuration. Bind the configured provider and test mode only. Credential submission is specific to managed hosts."
+      }
+    },
+    "/v1/shops/{shopId}/payment-methods/{provider}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "shopId",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "in": "path",
+          "name": "provider",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "zibal",
+              "zarinpal",
+              "saman",
+              "behpardakht",
+              "sadad",
+              "parsian",
+              "pasargad",
+              "irankish",
+              "payping",
+              "digipay",
+              "torobpay",
+              "snapppay",
+              "bale"
+            ]
+          }
+        }
+      ],
+      "patch": {
+        "operationId": "toggleShopPaymentMethod",
+        "tags": [
+          "Shops"
+        ],
+        "summary": "Enable or disable a configured shop payment method",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "enabled"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Shop method updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "provider",
+                    "enabled"
+                  ],
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "enum": [
+                        "zibal",
+                        "zarinpal",
+                        "saman",
+                        "behpardakht",
+                        "sadad",
+                        "parsian",
+                        "pasargad",
+                        "irankish",
+                        "payping",
+                        "digipay",
+                        "torobpay",
+                        "snapppay",
+                        "bale"
+                      ]
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ShopKey": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "headers": {
+      "RequestID": {
+        "description": "Per-response request UUID.",
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "schemas": {
+      "SellerListProduct": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "preview_price_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Lowest positive active price with available stock in the seller template preview."
+          },
+          "preview_price_varies": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shop_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Plain introduction, measured in UTF-16 code units."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "published",
+              "archived"
+            ]
+          },
+          "variant_mode": {
+            "type": "string",
+            "enum": [
+              "simple",
+              "choices"
+            ],
+            "description": "Current selling mode; retained historical options do not imply choices mode."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "snapppay_category": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Optional SnappPay category override. An empty string restores the connection default."
+          },
+          "snapppay_commission_type": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Optional SnappPay commission code. Zero clears the override."
+          },
+          "digipay_brand": {
+            "type": "string",
+            "description": "Optional brand for the installment basket. An empty string clears it."
+          },
+          "digipay_product_type": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "DigiPay item type. Zero clears the selection."
+          },
+          "featured_weight": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Zero is not featured; higher weights appear first. Omit during editing to preserve the current weight."
+          },
+          "cover": {
+            "$ref": "#/components/schemas/ProductImage"
+          },
+          "display_price_irr": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0,
+            "description": "Minimum active price, including sold-out variants. Null when there is no active variant."
+          },
+          "price_varies": {
+            "type": "boolean"
+          },
+          "stock_available": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "stock_held": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Held reservations across active and archived variants."
+          }
+        },
+        "required": [
+          "id",
+          "shop_id",
+          "title",
+          "description",
+          "status",
+          "variant_mode",
+          "created_at",
+          "updated_at",
+          "featured_weight",
+          "display_price_irr",
+          "price_varies",
+          "stock_available",
+          "stock_held",
+          "preview_price_varies"
+        ]
+      },
+      "ProductImage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "alt_text": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "url": {
+            "type": "string",
+            "description": "Relative future BFF URL /api/v1/media/{id}; direct Go callers use /v1/media/{id}."
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1600
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1600
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "position",
+          "width",
+          "height",
+          "size_bytes"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "ACTION_PROOF_REQUIRED",
+                  "ADMIN_REQUIRED",
+                  "CALLER_UNAUTHORIZED",
+                  "CANCELLATION_APPROVAL_FINAL",
+                  "CANCELLATION_PAYMENT_INVALID",
+                  "CANCELLATION_WITHDRAWAL_INVALID",
+                  "CART_LIMIT",
+                  "CASE_REQUIRED",
+                  "CHECKOUT_CHANGED",
+                  "CONFLICT",
+                  "CREDENTIAL_CHANGED",
+                  "DESTINATION_UNSUPPORTED",
+                  "DEV_TOOLS_MODE_UNAVAILABLE",
+                  "DEV_TOOLS_REVISION_CONFLICT",
+                  "DEV_TOOLS_UNAVAILABLE",
+                  "DOMAIN_CASE_REQUIRED",
+                  "DOMAIN_CHALLENGE_EXPIRED",
+                  "DOMAIN_CHALLENGE_NOT_FOUND",
+                  "DOMAIN_IN_USE",
+                  "DOMAIN_LOOKUP_UNAVAILABLE",
+                  "DOMAIN_VERIFICATION_FAILED",
+                  "EMPTY_CART",
+                  "EVIDENCE_REQUIRED",
+                  "FORBIDDEN",
+                  "FRESH_AUTH_REQUIRED",
+                  "FRESH_CHECKOUT_REQUIRED",
+                  "FULFILLMENT_NOT_ALLOWED",
+                  "GATEWAY_NOT_READY",
+                  "GATEWAY_RESPONSIBILITY_REQUIRED",
+                  "GATEWAY_CONNECTION_UNAVAILABLE",
+                  "GATEWAY_READINESS_EVIDENCE_REQUIRED",
+                  "GATEWAY_READINESS_INVALID",
+                  "GATEWAY_READINESS_MISMATCH",
+                  "GATEWAY_READINESS_UNAVAILABLE",
+                  "HANDOFF_ALREADY_AUTHORIZED",
+                  "IDEMPOTENCY_CONFLICT",
+                  "IDEMPOTENCY_INVALID",
+                  "IDEMPOTENCY_KEY_REQUIRED",
+                  "IDEMPOTENCY_REQUIRED",
+                  "IMAGE_LIMIT_REACHED",
+                  "IMAGE_NOT_FOUND",
+                  "IMAGE_TOO_LARGE",
+                  "INTERNAL",
+                  "INVALID_ACTION_PROOF",
+                  "INVALID_BODY",
+                  "INVALID_CLIENT_IP",
+                  "INVALID_COMBINATION",
+                  "INVALID_CREDENTIALS",
+                  "INVALID_DESTINATION",
+                  "INVALID_DEDICATED_DOMAIN",
+                  "INVALID_FULFILLMENT",
+                  "INVALID_GATEWAY",
+                  "INVALID_HANDOFF",
+                  "INVALID_HOST",
+                  "INVALID_IMAGE",
+                  "INVALID_OPTIONS",
+                  "INVALID_ORIGIN",
+                  "INVALID_OTP",
+                  "INVALID_OUTCOME",
+                  "INVALID_PASSWORD",
+                  "INVALID_PAYMENT_REFERENCE",
+                  "INVALID_PHONE",
+                  "INVALID_PRICE",
+                  "INVALID_PRODUCT",
+                  "INVALID_PURPOSE",
+                  "INVALID_QUANTITY",
+                  "INVALID_REFERENCE",
+                  "INVALID_SHIPPING",
+                  "INVALID_SHOP",
+                  "INVALID_STATUS",
+                  "INVALID_STOREFRONT_MODE",
+                  "INVALID_VARIANT",
+                  "MEDIA_PROVIDER_REQUIRED",
+                  "MEDIA_STORAGE_UNAVAILABLE",
+                  "MOCK_DISABLED",
+                  "NOT_FOUND",
+                  "NO_ACTIVE_VARIANT",
+                  "OPTION_LIMIT_REACHED",
+                  "OPTION_VALUE_LIMIT_REACHED",
+                  "ORDER_ALREADY_SHIPPED",
+                  "ORDER_NOT_FOUND",
+                  "ORDER_REFUNDED",
+                  "OTP_COOLDOWN",
+                  "OTP_RESEND_UNAVAILABLE",
+                  "PAGINATION_INVALID",
+                  "PASSWORD_CONFIRMATION_MISMATCH",
+                  "PAYMENT_AMOUNT_UNSUPPORTED",
+                  "PAYMENT_BEING_CHECKED",
+                  "PAYMENT_FILTER_INVALID",
+                  "PAYMENT_INVALID",
+                  "PAYMENT_NOT_FOUND",
+                  "PHONE_UNAVAILABLE",
+                  "PHONE_VERIFICATION_REQUIRED",
+                  "PLATFORM_ONLY",
+                  "PRODUCT_LIMIT_REACHED",
+                  "PRODUCT_NOT_FOUND",
+                  "PROOF_SCOPE_MISMATCH",
+                  "QUERY_INVALID",
+                  "SHOP_FILTER_INVALID",
+                  "QUOTE_NOT_FOUND",
+                  "QUOTE_REQUIRED",
+                  "RATE_LIMITED",
+                  "REASON_REQUIRED",
+                  "RECOVERY_ACCOUNT_CHANGED",
+                  "RECOVERY_CASE_REQUIRED",
+                  "RECOVERY_CLOSED",
+                  "RECOVERY_INPUT_INVALID",
+                  "RECOVERY_NOT_READY",
+                  "RECOVERY_PROOF_REQUIRED",
+                  "RECOVERY_TARGET_MISMATCH",
+                  "REFUND_ACTION_INVALID",
+                  "REFUND_ALREADY_OPEN",
+                  "REFUND_AMOUNT_EXCEEDED",
+                  "REFUND_APPROVAL_REQUIRED",
+                  "REFUND_INPUT_INVALID",
+                  "REFUND_KIND_INVALID",
+                  "REFUND_OUTCOME_REQUIRED",
+                  "REFUND_REFERENCE_CONFLICT",
+                  "REFUND_REQUIRED",
+                  "REFUND_STATE_INVALID",
+                  "RESTOCK_CAPACITY_EXCEEDED",
+                  "RESTOCK_EXCEEDED",
+                  "RESTOCK_INVALID",
+                  "RESTOCK_ITEM_INVALID",
+                  "RESTOCK_NOT_CONSUMED",
+                  "RETRY_LATER",
+                  "SELLER_RESPONSE_REQUIRED",
+                  "SESSION_HOST_MISMATCH",
+                  "SESSION_INVALID",
+                  "SESSION_SCOPE_MISMATCH",
+                  "SHIPMENT_ON_HOLD",
+                  "SHIPPING_NOT_READY",
+                  "SHOP_HOST_REQUIRED",
+                  "SHOP_LIMIT_REACHED",
+                  "SHOP_NOT_FOUND",
+                  "SHOP_SETUP_INCOMPLETE",
+                  "SHOP_UNAVAILABLE",
+                  "SLUG_RESERVED",
+                  "SMS_DAILY_LIMIT",
+                  "SMS_NOT_CONFIGURED",
+                  "SMS_UNAVAILABLE",
+                  "STOCK_OVERFLOW",
+                  "STOCK_UNAVAILABLE",
+                  "STORAGE_LIMIT_REACHED",
+                  "STOREFRONT_SETTINGS_CHANGED",
+                  "TARGET_INVALID",
+                  "TERMINAL_MOCK_OUTCOME",
+                  "UNAUTHENTICATED",
+                  "UPLOAD_EXPIRED",
+                  "UPLOAD_NOT_FOUND",
+                  "VARIANT_COMBINATION_EXISTS",
+                  "VARIANT_LIMIT_REACHED",
+                  "VARIANT_MODE_MISMATCH",
+                  "VARIANT_NOT_FOUND",
+                  "VARIANT_STRUCTURE_LOCKED",
+                  "VERIFIED_CHARGE_REQUIRED"
+                ]
+              },
+              "message": {
+                "type": "string",
+                "description": "Persian message for RTL clients."
+              },
+              "details": {
+                "description": "Usually null; CHECKOUT_CHANGED contains the revised server quote.",
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                ]
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "details"
+            ]
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "error",
+          "request_id"
+        ]
+      },
+      "BulkCatalogEdit": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "At least one edit; no duplicate identifiers and no more than 24 distinct parent products across both arrays.",
+        "properties": {
+          "products": {
+            "type": "array",
+            "maxItems": 24,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "expected_updated_at",
+                "status"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "expected_updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "draft",
+                    "published",
+                    "archived"
+                  ]
+                }
+              }
+            }
+          },
+          "variants": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "product_id",
+                "expected_updated_at"
+              ],
+              "description": "At least price_irr or stock_available is required; stock edits also require expected_stock_available.",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "product_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "expected_updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "price_irr": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000000000000
+                },
+                "stock_available": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9223372036854775807
+                },
+                "expected_stock_available": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9223372036854775807
+                }
+              }
+            }
+          }
+        }
+      },
+      "Product": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "seo_title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "seo_description": {
+            "type": "string",
+            "maxLength": 320
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shop_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Plain introduction, measured in UTF-16 code units."
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 20000,
+            "description": "Text-only Markdown in UTF-16 code units. Empty content may be omitted on reads."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "published",
+              "archived"
+            ]
+          },
+          "variant_mode": {
+            "type": "string",
+            "enum": [
+              "simple",
+              "choices"
+            ],
+            "description": "Current selling mode; retained historical options do not imply choices mode."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "snapppay_category": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Optional SnappPay category override. An empty string restores the connection default."
+          },
+          "snapppay_commission_type": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Optional SnappPay commission code. Zero clears the override."
+          },
+          "digipay_brand": {
+            "type": "string",
+            "description": "Optional brand for the installment basket. An empty string clears it."
+          },
+          "digipay_product_type": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "DigiPay item type. Zero clears the selection."
+          },
+          "featured_weight": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Zero is not featured; higher weights appear first. Omit during editing to preserve the current weight."
+          }
+        },
+        "required": [
+          "id",
+          "shop_id",
+          "title",
+          "description",
+          "status",
+          "variant_mode",
+          "created_at",
+          "updated_at",
+          "featured_weight"
+        ]
+      },
+      "Variant": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "combination_key": {
+            "type": "string"
+          },
+          "is_default": {
+            "type": "boolean",
+            "description": "True for the product's stable no-choice variant."
+          },
+          "option_values": {
+            "type": "array",
+            "description": "Current labels and stable assignments, ordered by option position then ID. Empty for default variants. Never parse combination_key for presentation.",
+            "items": {
+              "$ref": "#/components/schemas/VariantOptionValue"
+            }
+          },
+          "price_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "stock_available": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "stock_held": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "archived"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "product_id",
+          "sku",
+          "combination_key",
+          "is_default",
+          "option_values",
+          "price_irr",
+          "stock_available",
+          "status",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "VariantOptionValue": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "option_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "option_label": {
+            "type": "string"
+          },
+          "value_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "value_label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "option_id",
+          "option_label",
+          "value_id",
+          "value_label"
+        ]
+      },
+      "ProductCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Plain introduction, measured in UTF-16 code units."
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 20000,
+            "description": "Text-only Markdown in UTF-16 code units. Empty content may be omitted on reads.",
+            "default": ""
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "published",
+              "archived"
+            ],
+            "default": "draft"
+          },
+          "price_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000000000000,
+            "default": 0
+          },
+          "stock_available": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "default": 0
+          },
+          "sku": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "snapppay_category": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Optional SnappPay category override. An empty string restores the connection default."
+          },
+          "snapppay_commission_type": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Optional SnappPay commission code. Zero clears the override."
+          },
+          "digipay_brand": {
+            "type": "string",
+            "description": "Optional brand for the installment basket. An empty string clears it."
+          },
+          "digipay_product_type": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "DigiPay item type. Zero clears the selection."
+          },
+          "featured_weight": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Zero is not featured; higher weights appear first. Omit during editing to preserve the current weight.",
+            "default": 0
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "ProductDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "product": {
+            "$ref": "#/components/schemas/Product"
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Variant"
+            }
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductOption"
+            }
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductImage"
+            }
+          }
+        },
+        "required": [
+          "product",
+          "variants",
+          "options",
+          "images"
+        ]
+      },
+      "ProductOption": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OptionValue"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "values"
+        ]
+      },
+      "OptionValue": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ]
+      },
+      "ProductUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Send changed fields only. The expected object must contain exactly their original values. A stale field rejects the entire edit with 409 PRODUCT_CHANGED. A missing snapshot returns 422 PRODUCT_SNAPSHOT_REQUIRED.",
+        "required": [
+          "expected"
+        ],
+        "minProperties": 2,
+        "properties": {
+          "seo_title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "seo_description": {
+            "type": "string",
+            "maxLength": 320
+          },
+          "expected": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "description": "For omitted optional product overrides use an empty string or zero, matching the field type.",
+            "properties": {
+              "seo_title": {
+                "type": "string"
+              },
+              "seo_description": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "content": {
+                "type": "string",
+                "maxLength": 20000
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "draft",
+                  "published",
+                  "archived"
+                ]
+              },
+              "snapppay_category": {
+                "type": "string"
+              },
+              "snapppay_commission_type": {
+                "type": "integer"
+              },
+              "digipay_brand": {
+                "type": "string"
+              },
+              "digipay_product_type": {
+                "type": "integer"
+              },
+              "featured_weight": {
+                "type": "integer"
+              }
+            }
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Plain introduction, measured in UTF-16 code units."
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 20000,
+            "description": "Text-only Markdown in UTF-16 code units. Empty content may be omitted on reads."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "published",
+              "archived"
+            ]
+          },
+          "snapppay_category": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Optional SnappPay category override. An empty string restores the connection default."
+          },
+          "snapppay_commission_type": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Optional SnappPay commission code. Zero clears the override."
+          },
+          "digipay_brand": {
+            "type": "string",
+            "description": "Optional brand for the installment basket. An empty string clears it."
+          },
+          "digipay_product_type": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4,
+            "description": "DigiPay item type. Zero clears the selection."
+          },
+          "featured_weight": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Zero is not featured; higher weights appear first. Omit during editing to preserve the current weight."
+          }
+        }
+      },
+      "ProductOptionInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OptionValueInput"
+            },
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "description": "IDs omitted for new definitions; stable existing IDs required for relabeling. Values have stable IDs too; omissions do not delete."
+      },
+      "OptionValueInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "required": [
+          "label"
+        ]
+      },
+      "VariantCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sku": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "price_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "stock_available": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "options": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 5,
+            "description": "Stable option-ID to value-ID mapping. Exactly one value per option."
+          }
+        }
+      },
+      "VariantUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "dependentRequired": {
+          "stock_available": [
+            "expected_updated_at",
+            "expected_stock_available"
+          ]
+        },
+        "properties": {
+          "expected_updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Timestamp from the original variant read; required for absolute stock replacement."
+          },
+          "expected_stock_available": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Available stock from the same original read; checked independently because checkout does not change updated_at."
+          },
+          "sku": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "clear_sku": {
+            "type": "boolean"
+          },
+          "price_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "stock_available": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "archived"
+            ]
+          }
+        }
+      },
+      "SimpleConversionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "price_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "stock_available": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "price_irr",
+          "stock_available"
+        ]
+      },
+      "SimpleConversion": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "product": {
+            "$ref": "#/components/schemas/Product"
+          },
+          "default_variant": {
+            "$ref": "#/components/schemas/Variant"
+          }
+        },
+        "required": [
+          "product",
+          "default_variant"
+        ]
+      },
+      "ImageUpload": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "upload_url": {
+            "type": "string",
+            "description": "Relative BFF URL; direct Go equivalent replaces /api/v1 with /v1."
+          },
+          "method": {
+            "type": "string",
+            "const": "PUT"
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "X-Upload-Token": {
+                "type": "string",
+                "minLength": 32
+              }
+            },
+            "required": [
+              "X-Upload-Token"
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "maximum_input_bytes": {
+            "type": "integer",
+            "const": 10000000
+          },
+          "local_object_store_mock": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "upload_id",
+          "upload_url",
+          "method",
+          "headers",
+          "expires_at",
+          "maximum_input_bytes",
+          "local_object_store_mock"
+        ]
+      },
+      "OrderSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "shipment_hold": {
+            "type": "boolean",
+            "description": "Cancellation blocks shipment, including after refund completion. Rejection or withdrawal before approval releases it."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shop_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shop_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Current shop display name, including for retained closed or suspended shops. Renaming the shop changes this field on earlier orders; it is not a purchase-time snapshot."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "paid",
+              "cancelled",
+              "expired",
+              "resolution"
+            ]
+          },
+          "fulfillment_status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "processing",
+              "shipped",
+              "delivered"
+            ]
+          },
+          "total_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "currency": {
+            "type": "string",
+            "const": "IRR"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "shop_id",
+          "shop_name",
+          "status",
+          "fulfillment_status",
+          "total_irr",
+          "shipment_hold",
+          "currency",
+          "created_at",
+          "expires_at"
+        ]
+      },
+      "Order": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "seller_enamad": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Optional current seller-declared badge for this shop, not an issuer check or historical certificate snapshot. Omitted unless current owner/reserved-host/environment/declaration scope and every original payment host/environment match; also omitted for closed/suspended/external shops or missing payment bindings. No complaint is submitted.",
+            "properties": {
+              "badge_id": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,19}$"
+              },
+              "badge_code": {
+                "type": "string",
+                "maxLength": 512
+              }
+            },
+            "required": [
+              "badge_id",
+              "badge_code"
+            ]
+          },
+          "seller_contact": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Current seller-published contact fields, available only through authorized order detail. Never the owner's private account phone. Older servers may omit this additive field.",
+            "properties": {
+              "support_phone": {
+                "type": "string"
+              },
+              "whatsapp_phone": {
+                "type": "string"
+              },
+              "whatsapp_same_as_support": {
+                "type": "boolean"
+              },
+              "contact_email": {
+                "type": "string"
+              },
+              "instagram": {
+                "type": "string"
+              }
+            }
+          },
+          "shipment_hold": {
+            "type": "boolean",
+            "description": "Durable cancellation hold. Payment and fulfillment history remain separate."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shop_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shop_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Current shop display name, including for retained closed or suspended shops. Renaming the shop changes this field on earlier orders; buyer, product and amount snapshots remain unchanged."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "paid",
+              "cancelled",
+              "expired",
+              "resolution"
+            ]
+          },
+          "fulfillment_status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "processing",
+              "shipped",
+              "delivered"
+            ]
+          },
+          "tracking": {
+            "type": "string"
+          },
+          "total_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "shipping_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "currency": {
+            "type": "string",
+            "const": "IRR"
+          },
+          "accepted_payment_attempt_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "buyer": {
+            "$ref": "#/components/schemas/BuyerSnapshot"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/Quote"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrderItem"
+            }
+          },
+          "retry_methods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShopPaymentProvider"
+            }
+          },
+          "snapppay_offer": {
+            "$ref": "#/components/schemas/Quote/properties/snapppay_offer"
+          },
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaymentAttempt"
+            }
+          },
+          "charges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VerifiedCharge"
+            }
+          },
+          "payment_being_checked": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "shop_id",
+          "shop_name",
+          "status",
+          "fulfillment_status",
+          "tracking",
+          "shipment_hold",
+          "total_irr",
+          "shipping_irr",
+          "currency",
+          "accepted_payment_attempt_id",
+          "created_at",
+          "expires_at",
+          "buyer",
+          "snapshot",
+          "items",
+          "attempts",
+          "charges",
+          "payment_being_checked",
+          "message"
+        ]
+      },
+      "BuyerSnapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "phone_sms_verified": {
+            "type": "boolean",
+            "const": true
+          },
+          "destination": {
+            "$ref": "#/components/schemas/Destination"
+          }
+        },
+        "required": [
+          "user_id",
+          "phone",
+          "phone_sms_verified",
+          "destination"
+        ]
+      },
+      "Destination": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "full_name": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 200,
+            "description": "Implementation validates full name/address length in UTF-8 bytes."
+          },
+          "province_id": {
+            "type": "string"
+          },
+          "city_id": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 2000
+          },
+          "postal_code": {
+            "type": "string",
+            "pattern": "^[0-9]{10}$",
+            "description": "String: preserve leading zeros."
+          }
+        },
+        "required": [
+          "full_name",
+          "province_id",
+          "city_id",
+          "address",
+          "postal_code"
+        ]
+      },
+      "Quote": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "snapppay_offer": {
+            "type": "object",
+            "properties": {
+              "eligible": {
+                "type": "boolean"
+              },
+              "title_message": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "eligible",
+              "title_message",
+              "description"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shop_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cart_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "destination": {
+            "$ref": "#/components/schemas/Destination"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "origin_province_id": {
+            "type": "string"
+          },
+          "origin_city_id": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuoteItem"
+            }
+          },
+          "subtotal_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "shipping_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "currency": {
+            "type": "string",
+            "const": "IRR"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "shop_id",
+          "cart_revision",
+          "destination",
+          "phone",
+          "origin_province_id",
+          "origin_city_id",
+          "items",
+          "subtotal_irr",
+          "shipping_irr",
+          "total_irr",
+          "currency"
+        ]
+      },
+      "QuoteItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "variant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 999
+          },
+          "unit_price_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "options": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "product_id",
+          "variant_id",
+          "title",
+          "sku",
+          "quantity",
+          "unit_price_irr",
+          "options"
+        ]
+      },
+      "OrderItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "variant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "unit_price_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "title": {
+            "type": "string"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "options": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "restocked_quantity": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "product_id",
+          "variant_id",
+          "quantity",
+          "unit_price_irr",
+          "title",
+          "sku",
+          "options",
+          "restocked_quantity"
+        ]
+      },
+      "ShopPaymentProvider": {
+        "type": "string",
+        "enum": [
+          "zibal",
+          "zarinpal",
+          "saman",
+          "behpardakht",
+          "sadad",
+          "parsian",
+          "pasargad",
+          "irankish",
+          "payping",
+          "digipay",
+          "torobpay",
+          "snapppay",
+          "bale"
+        ]
+      },
+      "PaymentAttempt": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/ShopPaymentProvider"
+          },
+          "provider_mode": {
+            "$ref": "#/components/schemas/ShopPaymentMode"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "initiating",
+              "pending",
+              "unknown",
+              "failed",
+              "verified"
+            ]
+          },
+          "verified_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "amount_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "provider",
+          "provider_mode",
+          "id",
+          "status",
+          "verified_at",
+          "amount_irr"
+        ]
+      },
+      "ShopPaymentMode": {
+        "type": "string",
+        "enum": [
+          "mock",
+          "bale_test",
+          "zibal_sandbox",
+          "zibal",
+          "zarinpal_sandbox",
+          "zarinpal",
+          "behpardakht",
+          "sadad",
+          "parsian",
+          "pasargad",
+          "irankish",
+          "payping",
+          "digipay",
+          "torobpay",
+          "snapppay_stage",
+          "snapppay",
+          "bale"
+        ]
+      },
+      "VerifiedCharge": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/ShopPaymentProvider"
+          },
+          "provider_mode": {
+            "$ref": "#/components/schemas/ShopPaymentMode"
+          },
+          "confirmation_source": {
+            "const": "seller_bot",
+            "description": "The seller bot attested the Bale invoice and receipt."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "attempt_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "amount_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "cancelled",
+              "stock_unavailable",
+              "extra"
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "provider_mode",
+          "id",
+          "attempt_id",
+          "amount_irr",
+          "disposition"
+        ]
+      },
+      "FulfillmentRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expected": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "tracking"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "processing",
+                  "shipped",
+                  "delivered"
+                ]
+              },
+              "tracking": {
+                "type": "string"
+              }
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "processing",
+              "shipped",
+              "delivered"
+            ]
+          },
+          "tracking": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Required nonempty for shipped/delivered. Cannot move backwards."
+          }
+        },
+        "required": [
+          "expected",
+          "status"
+        ]
+      },
+      "RefundRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/ShopPaymentProvider"
+          },
+          "provider_mode": {
+            "$ref": "#/components/schemas/ShopPaymentMode"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "refund",
+              "cancellation"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shop_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "payment_attempt_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "requested_amount_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "approved_amount_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "returned_amount_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string"
+          },
+          "seller_response": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "requested",
+              "approved",
+              "rejected",
+              "completed",
+              "withdrawn"
+            ]
+          },
+          "submitted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "response_due_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "escalation_due_at": {
+            "deprecated": true,
+            "description": "Retained historical compatibility field. No platform escalation is scheduled or promised.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "responded_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "response_overdue_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "escalated_at": {
+            "deprecated": true,
+            "description": "Retained historical marker only; never adds a seller dispute to the platform review queue.",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "provider_mode",
+          "id",
+          "shop_id",
+          "order_id",
+          "payment_attempt_id",
+          "requested_amount_irr",
+          "approved_amount_irr",
+          "returned_amount_irr",
+          "kind",
+          "reason",
+          "seller_response",
+          "status",
+          "submitted_at",
+          "response_due_at",
+          "escalation_due_at",
+          "responded_at",
+          "response_overdue_at",
+          "escalated_at",
+          "resolved_at"
+        ],
+        "description": "One immutable original submission anchors the48-hour seller response target. Buyer and seller manage the request; no automatic platform escalation. requested/approved/returned are separate values; only returned records external seller outcome."
+      },
+      "RefundUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "respond",
+              "approve",
+              "reject",
+              "record_return"
+            ]
+          },
+          "response": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 2000
+          },
+          "approved_amount_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "returned_amount_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "external_namespace": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 100
+          },
+          "external_reference": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 200
+          },
+          "restock": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Restock"
+            },
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "action",
+          "response"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "approve"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "required": [
+                "approved_amount_irr"
+              ],
+              "properties": {
+                "approved_amount_irr": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "record_return"
+                }
+              },
+              "required": [
+                "action"
+              ]
+            },
+            "then": {
+              "required": [
+                "returned_amount_irr",
+                "external_namespace",
+                "external_reference"
+              ],
+              "properties": {
+                "returned_amount_irr": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 1
+                }
+              }
+            }
+          }
+        ]
+      },
+      "Restock": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "order_item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "order_item_id",
+          "quantity"
+        ]
+      },
+      "Shipping": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "origin_province": {
+            "type": "string"
+          },
+          "origin_city": {
+            "type": "string"
+          },
+          "coverage": {
+            "type": "string",
+            "enum": [
+              "local",
+              "iran"
+            ]
+          },
+          "local_fee_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "other_fee_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000000000000
+          }
+        },
+        "required": [
+          "origin_province",
+          "origin_city",
+          "coverage"
+        ],
+        "description": "Integer IRR fees; omitted fee fields are zero. PATCH replaces the settings, not a partial per-field update."
+      },
+      "ShippingUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expected": {
+            "description": "The original GET response, including configured false for the first save.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Shipping"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "configured"
+                ],
+                "properties": {
+                  "configured": {
+                    "type": "boolean",
+                    "const": false
+                  }
+                }
+              }
+            ]
+          },
+          "origin_province": {
+            "type": "string"
+          },
+          "origin_city": {
+            "type": "string"
+          },
+          "coverage": {
+            "type": "string",
+            "enum": [
+              "local",
+              "iran"
+            ]
+          },
+          "local_fee_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000000000000
+          },
+          "other_fee_irr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 1000000000000
+          }
+        },
+        "required": [
+          "expected",
+          "origin_province",
+          "origin_city",
+          "coverage"
+        ]
+      },
+      "GatewayVersion": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "zibal",
+              "zarinpal",
+              "saman",
+              "behpardakht",
+              "sadad",
+              "parsian",
+              "pasargad",
+              "irankish",
+              "payping",
+              "digipay",
+              "torobpay",
+              "snapppay",
+              "bale"
+            ]
+          },
+          "provider_mode": {
+            "type": "string",
+            "enum": [
+              "mock",
+              "bale_test",
+              "zibal_sandbox",
+              "zibal",
+              "zarinpal_sandbox",
+              "zarinpal",
+              "saman",
+              "behpardakht",
+              "sadad",
+              "parsian",
+              "pasargad",
+              "irankish",
+              "payping",
+              "digipay",
+              "torobpay",
+              "snapppay_stage",
+              "snapppay",
+              "bale"
+            ]
+          },
+          "approved_host": {
+            "anyOf": [
+              {
+                "type": "string",
+                "description": "Legacy field name for the exact reserved live host binding. For connected it is bound during seller-confirmed connection; approved denotes separate optional manual evidence review."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "test_ready",
+              "connected",
+              "approved"
+            ]
+          },
+          "credentials": {
+            "type": "string",
+            "const": "********"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "provider_mode",
+          "approved_host",
+          "status",
+          "credentials",
+          "created_at"
+        ]
+      },
+      "GatewayCreated": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "connection_key": {
+            "type": "string",
+            "description": "Displayed once for the external Bale bot to authenticate to Inshopa."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "zibal",
+              "zarinpal",
+              "saman",
+              "behpardakht",
+              "sadad",
+              "parsian",
+              "pasargad",
+              "irankish",
+              "payping",
+              "digipay",
+              "torobpay",
+              "snapppay",
+              "bale"
+            ]
+          },
+          "provider_mode": {
+            "type": "string",
+            "enum": [
+              "mock",
+              "bale_test",
+              "zibal_sandbox",
+              "zibal",
+              "zarinpal_sandbox",
+              "zarinpal",
+              "saman",
+              "behpardakht",
+              "sadad",
+              "parsian",
+              "pasargad",
+              "irankish",
+              "payping",
+              "digipay",
+              "torobpay",
+              "snapppay_stage",
+              "snapppay",
+              "bale"
+            ]
+          },
+          "approved_host": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "hostname"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "test_ready",
+              "connected",
+              "approved"
+            ]
+          },
+          "credentials": {
+            "type": "string",
+            "const": "********"
+          },
+          "local_test_only": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "provider_mode",
+          "approved_host",
+          "status",
+          "credentials",
+          "local_test_only"
+        ]
+      },
+      "GatewayRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "zibal",
+              "zarinpal",
+              "saman",
+              "behpardakht",
+              "sadad",
+              "parsian",
+              "pasargad",
+              "irankish",
+              "payping",
+              "digipay",
+              "torobpay",
+              "snapppay",
+              "bale"
+            ],
+            "default": "zibal"
+          },
+          "digipay_credentials": {
+            "type": "object",
+            "additionalProperties": false,
+            "writeOnly": true,
+            "properties": {
+              "client_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "client_secret": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "username": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "password": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              }
+            },
+            "required": [
+              "client_id",
+              "client_secret",
+              "username",
+              "password"
+            ]
+          },
+          "torobpay_credentials": {
+            "type": "object",
+            "additionalProperties": false,
+            "writeOnly": true,
+            "properties": {
+              "client_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "client_secret": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "username": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "password": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              }
+            },
+            "required": [
+              "client_id",
+              "client_secret",
+              "username",
+              "password"
+            ]
+          },
+          "snapppay_credentials": {
+            "type": "object",
+            "additionalProperties": false,
+            "writeOnly": true,
+            "properties": {
+              "client_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "client_secret": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "username": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "password": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "category": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "client_id",
+              "client_secret",
+              "username",
+              "password",
+              "category"
+            ]
+          },
+          "irankish_passphrase": {
+            "type": "string",
+            "writeOnly": true,
+            "maxLength": 512,
+            "description": "Iran Kish terminal passphrase for live purchases."
+          },
+          "irankish_public_key": {
+            "type": "string",
+            "writeOnly": true,
+            "maxLength": 8192,
+            "description": "Bank-issued RSA public key in PEM format."
+          },
+          "bale_bot_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "bale_bot_username": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+          },
+          "terminal_id": {
+            "type": "string",
+            "writeOnly": true,
+            "description": "Terminal number for live Iran Kish, Sadad, Mellat and Pasargad connections. For Iran Kish use merchant_code for the acceptor ID."
+          },
+          "mellat_password": {
+            "type": "string",
+            "maxLength": 512,
+            "writeOnly": true,
+            "description": "Mellat web service password. Use merchant_code for the username."
+          },
+          "dorsa_password": {
+            "type": "string",
+            "writeOnly": true,
+            "description": "Dorsa terminal password. Use merchant_code for its username."
+          },
+          "dorsa_cluster": {
+            "type": "string",
+            "enum": [
+              "dorsa1",
+              "dorsa2",
+              "dorsa3",
+              "nvcservice"
+            ],
+            "description": "Provider-assigned cluster for a live Pasargad terminal."
+          },
+          "terminal_key": {
+            "type": "string",
+            "writeOnly": true,
+            "description": "Base64-encoded 24-byte terminal key, required for a live Sadad connection."
+          },
+          "merchant_code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192,
+            "writeOnly": true,
+            "description": "PayPing accepts the seller's API token (up to 8192 characters). Other credentials are limited to 500 characters. Encrypted at rest and never returned. Use synthetic text for mock mode, exactly zibal for the Zibal sandbox, or the seller's own credential for a live connection. ZarinPal uses a UUID merchant ID."
+          },
+          "test_mode": {
+            "type": "boolean",
+            "default": false,
+            "description": "Requires the corresponding mock/sandbox capability. Never promotes a mock/sandbox version to live mode."
+          },
+          "seller_responsibility_confirmed": {
+            "type": "boolean",
+            "description": "Must explicitly be true for a live gateway connection. Seller acknowledges responsibility for the merchant credential, gateway ownership, registered hostname and settlement configuration. Optional and ignored for mock/sandbox; this is not provider verification or a paid-test instruction."
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "provider",
+                "seller_responsibility_confirmed"
+              ],
+              "properties": {
+                "provider": {
+                  "const": "irankish"
+                },
+                "seller_responsibility_confirmed": {
+                  "const": true
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "merchant_code",
+                "terminal_id",
+                "irankish_passphrase",
+                "irankish_public_key"
+              ]
+            }
+          }
+        ],
+        "if": {
+          "properties": {
+            "provider": {
+              "const": "bale"
+            }
+          },
+          "required": [
+            "provider"
+          ]
+        },
+        "then": {
+          "required": [
+            "bale_bot_id",
+            "bale_bot_username"
+          ],
+          "if": {
+            "required": [
+              "test_mode"
+            ],
+            "properties": {
+              "test_mode": {
+                "const": true
+              }
+            }
+          },
+          "else": {
+            "required": [
+              "seller_responsibility_confirmed"
+            ],
+            "properties": {
+              "seller_responsibility_confirmed": {
+                "const": true
+              }
+            }
+          }
+        },
+        "else": {
+          "if": {
+            "properties": {
+              "provider": {
+                "const": "digipay"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          },
+          "then": {
+            "required": [
+              "digipay_credentials",
+              "seller_responsibility_confirmed"
+            ],
+            "properties": {
+              "seller_responsibility_confirmed": {
+                "const": true
+              },
+              "test_mode": {
+                "const": false
+              }
+            }
+          },
+          "else": {
+            "if": {
+              "required": [
+                "provider"
+              ],
+              "properties": {
+                "provider": {
+                  "const": "torobpay"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "torobpay_credentials",
+                "seller_responsibility_confirmed"
+              ],
+              "properties": {
+                "seller_responsibility_confirmed": {
+                  "const": true
+                },
+                "test_mode": {
+                  "const": false
+                }
+              }
+            },
+            "else": {
+              "if": {
+                "required": [
+                  "provider"
+                ],
+                "properties": {
+                  "provider": {
+                    "const": "snapppay"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "snapppay_credentials",
+                  "seller_responsibility_confirmed"
+                ],
+                "properties": {
+                  "seller_responsibility_confirmed": {
+                    "const": true
+                  }
+                }
+              },
+              "else": {
+                "required": [
+                  "merchant_code"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Stable error code with Persian message and request ID. Unknown JSON fields400 INVALID_BODY. Sensitive/public writes may429; malformed/missing caller or session401; scope/fresh-auth/role403; missing/foreign resource404; state/idempotency/quota409; validation422; unexpected failures500.",
+        "headers": {
+          "X-Request-ID": {
+            "$ref": "#/components/headers/RequestID"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "parameters": {
+      "Limit": {
+        "in": "query",
+        "name": "limit",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "description": "Default50 for shop/catalog/admin/refunds;25 for carts/orders."
+      },
+      "Offset": {
+        "in": "query",
+        "name": "offset",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "description": "Zero-based result offset. Admin/refund rejects >1000000; shop/catalog caps to1000000."
+      },
+      "IdempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128
+        },
+        "description": "Stable retry key; checkout replay is account/shop/payload-bound. Refund return keys are shop-scoped and fingerprints include the request ID."
+      }
+    }
+  }
+}

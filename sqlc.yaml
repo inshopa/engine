@@ -1,0 +1,22 @@
+version: "2"
+sql:
+  - engine: postgresql
+    schema: commercepg/migrations
+    queries: commercepg/queries/*.sql
+    gen:
+      go:
+        package: dbquery
+        out: commercepg/internal/dbquery
+        sql_package: database/sql
+        emit_empty_slices: true
+        emit_exported_queries: true
+        omit_unused_structs: true
+        query_parameter_limit: 0
+        overrides:
+          - db_type: uuid
+            go_type: string
+          - db_type: uuid
+            nullable: true
+            go_type:
+              import: database/sql
+              type: NullString

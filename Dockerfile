@@ -5,6 +5,8 @@ ENV GOSUMDB="sum.golang.org https://mirror-go.runflare.com/sumdb/sum.golang.org"
 COPY go.mod go.sum ./
 RUN go mod download
 COPY core/ core/
+COPY commercepg/ commercepg/
+COPY management/ management/
 COPY providers/ providers/
 COPY internal/ internal/
 COPY cmd/ cmd/

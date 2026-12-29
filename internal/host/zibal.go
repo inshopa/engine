@@ -49,7 +49,7 @@ func (r *request) zibalReference(a operation, status string, form url.Values, ma
 		return conflict
 	}
 	return r.atomic(func() error {
-		if e := r.exec("UPDATE engine.attempts SET reference=$3,status='pending' WHERE shop=$1 AND id=$2 AND status='unknown' AND reference IS NULL", r.shop, a.Attempt, ref); e != nil {
+		if e := r.exec("UPDATE engine.payment_attempts SET provider_reference=$3,status='pending' WHERE shop_id=shop_uuid($1) AND id=$2 AND status='unknown' AND provider_reference IS NULL", r.shop, a.Attempt, ref); e != nil {
 			return e
 		}
 		return r.exec(`INSERT INTO engine.jobs(shop,id,kind,payload,due) VALUES($1,$2,'payment',jsonb_build_object('key',$3::text),now())

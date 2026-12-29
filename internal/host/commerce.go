@@ -4,240 +4,188 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"inshopa.ir/engine/core/inventory"
-	"inshopa.ir/engine/core/orders"
+	"errors"
 	"slices"
 	"time"
+
+	"inshopa.ir/engine/core/catalog"
+	"inshopa.ir/engine/core/fault"
+	"inshopa.ir/engine/core/inventory"
+	"inshopa.ir/engine/core/orders"
+	"inshopa.ir/engine/core/payments"
 )
 
-type pricing struct{ *request }
-
-func (p pricing) City(province, city string) bool {
-	return city != "" && province != "" && slices.Contains(p.config.Cities[province], city)
+func (r *request) City(province, city string) bool {
+	return province != "" && city != "" && slices.Contains(r.config.Cities[province], city)
 }
-func (p pricing) Open(ctx context.Context, shop string) error {
-	if p.shop != shop {
+func (r *request) Open(ctx context.Context, shop string) error {
+	if r.scope != shop {
 		return unauthorized
 	}
 	return nil
 }
-func (p pricing) Phone(ctx context.Context, user string) (string, error) {
+func (r *request) Phone(ctx context.Context, user string) (string, error) {
 	var phone string
-	e := p.tx.QueryRowContext(ctx, "SELECT phone FROM engine.buyers WHERE shop=$1 AND id=$2 AND verified", p.shop, user).Scan(&phone)
+	e := r.tx.QueryRowContext(ctx, "SELECT phone FROM buyers WHERE shop=$1 AND commerce_id=$2 AND verified", r.shop, user).Scan(&phone)
 	if e == sql.ErrNoRows {
 		return "", unauthorized
 	}
 	return phone, e
 }
-func (p pricing) GetCart(ctx context.Context, in orders.GetCartInput) (orders.GetCartRecord, error) {
-	var rec orders.GetCartRecord
-	e := p.tx.QueryRowContext(ctx, "SELECT buyer FROM engine.carts WHERE shop=$1 AND buyer=$2 FOR UPDATE", p.shop, in.UserID).Scan(&rec.ID)
-	return rec, e
+func (r *request) Enabled(ctx context.Context, user string) error {
+	_, e := r.Phone(ctx, user)
+	return e
 }
-func (p pricing) ReadShipping(context.Context, orders.ReadShippingInput) (orders.ReadShippingRecord, error) {
-	c := p.config.Shipping
-	if c.LocalFeeIrr < 0 || c.OtherFeeIrr < 0 || c.LocalFeeIrr > 1e12 || c.OtherFeeIrr > 1e12 {
-		return c, invalid
+func (r *request) Labels(ctx context.Context, shop, product, variant string) (map[string]string, error) {
+	return catalog.Labels(ctx, r.Store, shop, product, variant)
+}
+func (r *request) Reserve(ctx context.Context, shop, variant string, n int64) (int64, error) {
+	return inventory.Reserve(ctx, r, shop, variant, n)
+}
+func (r *request) Capture(context.Context, string, string) error { return nil }
+func (r *request) ExpireAt(ctx context.Context, order string, at time.Time) error {
+	return r.enqueue("expire", order, at)
+}
+func (r *request) Gateway(ctx context.Context, shop, provider string, amount int64) (string, error) {
+	if _, ok := r.config.Gateways[provider]; !ok {
+		return "", invalid
 	}
-	return c, nil
-}
-func (p pricing) Labels(ctx context.Context, shop, product, variant string) (map[string]string, error) {
-	var title string
-	e := p.tx.QueryRowContext(ctx, "SELECT title FROM engine.variants WHERE shop=$1 AND id=$2 AND product=$3", shop, variant, product).Scan(&title)
-	return map[string]string{"variant": title}, e
-}
-func (p pricing) ListQuoteItems(ctx context.Context, in orders.ListQuoteItemsInput) ([]orders.ListQuoteItemsRecord, error) {
-	rows, err := p.tx.QueryContext(ctx, `SELECT v.product,v.id,i.value::bigint,v.price,v.stock-v.reserved,p.title,p.published
- FROM engine.carts c CROSS JOIN LATERAL jsonb_each_text(c.items) i
- JOIN engine.variants v ON v.shop=c.shop AND v.id=i.key JOIN engine.products p ON p.shop=v.shop AND p.id=v.product
- WHERE c.shop=$1 AND c.buyer=$2 ORDER BY v.id FOR UPDATE OF v,p`, p.shop, in.CartID)
-	if err != nil {
-		return nil, err
+	var gateway string
+	err := r.tx.QueryRowContext(ctx, "SELECT id FROM gateway_settings WHERE shop_id=$1 AND provider=$2 AND current AND enabled AND fingerprint=$3 FOR SHARE", shop, provider, r.config.Gateways[provider].fingerprint()).Scan(&gateway)
+	if err == sql.ErrNoRows {
+		return "", invalid
 	}
-	defer rows.Close()
-	var items []orders.ListQuoteItemsRecord
-	for rows.Next() {
-		x := orders.ListQuoteItemsRecord{ProductStatus: "published", VariantStatus: "active"}
-		var published bool
-		if err = rows.Scan(&x.ProductID, &x.VariantID, &x.Quantity, &x.PriceIrr, &x.StockAvailable, &x.Title, &published); err != nil {
-			return nil, err
-		}
-		if !published || x.Quantity < 1 {
-			return nil, conflict
-		}
-		items = append(items, x)
-	}
-	return items, rows.Err()
+	return gateway, err
 }
-func (r *request) Changed(context.Context, string) error { return nil } // No platform inventory alerts in a standalone shop.
-func (r *request) ReserveVariantStock(ctx context.Context, in inventory.ReserveVariantStockInput) (int64, error) {
-	v, e := r.tx.ExecContext(ctx, "UPDATE engine.variants SET reserved=reserved+$3 WHERE shop=$1 AND id=$2 AND stock-reserved>=$3", in.ShopID, in.VariantID, in.Quantity)
+func (r *request) Attempt(ctx context.Context, shop, order, gateway string, amount int64, key string) (string, error) {
+	aid := uuid()
+	e := r.exec(`INSERT INTO payment_attempts(id,shop_id,order_id,gateway_version_id,provider,provider_mode,original_host,expected_amount_irr,idempotency_key,status,bank_order_id,callback_url)
+ SELECT $1,shop_id,$3,id,provider,mode,$5,$6,$7,'initiating',CASE WHEN provider IN ('parsian','sadad','pasargad','saman','behpardakht','irankish') THEN nextval('payment_attempt_bank_order_id_seq') END,$8
+ FROM gateway_settings WHERE shop_id=$2 AND id=$4 AND enabled`, aid, shop, order, gateway, r.Config.PublicURL, amount, key, r.Config.PublicURL+"/return/"+r.shop+"/"+aid)
 	if e != nil {
-		return 0, e
+		return "", e
 	}
-	return v.RowsAffected()
+	return aid, r.enqueue("payment", aid, time.Now())
 }
+
 func (r *request) commerce(action string) (any, error) {
 	var in struct {
 		Items                       map[string]int64
 		Destination                 orders.Destination
 		Quote, Key, Provider, Order string
+		Refund                      payments.Request
 	}
 	if r.read(&in) != nil {
 		return nil, invalid
 	}
 	ctx := r.Context()
-	if action == "orders" {
-		return r.listOrders(r.buyer)
-	}
-	if action == "cart" {
-		if in.Items == nil {
-			var raw []byte
-			e := r.DB.QueryRowContext(ctx, "SELECT items FROM engine.carts WHERE shop=$1 AND buyer=$2", r.shop, r.buyer).Scan(&raw)
-			if e == sql.ErrNoRows {
-				return object{}, nil
+	var out any
+	var result orders.Result
+	e := r.atomic(func() error {
+		// Resolve the session again after opening the transaction.
+		err := r.tx.QueryRowContext(ctx, `SELECT b.shop_id,b.commerce_id FROM sessions s JOIN buyers b ON b.shop=s.shop AND b.id=s.buyer
+    WHERE s.shop=$1 AND s.digest=$2 AND s.expires>now() FOR UPDATE OF b,s`, r.shop, digest(r.Header.Get("X-Session"))).Scan(&r.scope, &r.commerceBuyer)
+		if err == sql.ErrNoRows {
+			return unauthorized
+		}
+		if err != nil {
+			return err
+		}
+		buyer, shop := r.commerceBuyer, r.scope
+		switch action {
+		case "request-refund":
+			if !identifier.MatchString(in.Key) || len(in.Key) < 8 || in.Order == "" || in.Refund.Normalize() != nil {
+				return invalid
 			}
-			return json.RawMessage(raw), e
-		}
-		if len(in.Items) > 100 {
-			return nil, invalid
-		}
-		for v, n := range in.Items {
-			if !identifier.MatchString(v) || n < 1 || n > 999 {
-				return nil, invalid
+			raw, err := json.Marshal(in.Refund)
+			if err != nil {
+				return err
 			}
-		}
-		data, _ := json.Marshal(in.Items)
-		result, e := r.DB.ExecContext(ctx, `INSERT INTO engine.carts SELECT $1,$2,$3::jsonb WHERE
- (SELECT count(*) FROM engine.variants v JOIN engine.products p ON p.shop=v.shop AND p.id=v.product
- WHERE v.shop=$1 AND p.published AND $3::jsonb ? v.id)=$4
- ON CONFLICT(shop,buyer) DO UPDATE SET items=excluded.items`, r.shop, r.buyer, string(data), len(in.Items))
-		if e != nil {
-			return nil, e
-		}
-		if n, _ := result.RowsAffected(); n != 1 {
-			return nil, invalid
-		}
-		return in.Items, nil
-	}
-	if action == "cancel" {
-		e := r.atomic(func() error {
-			var status string
-			if e := r.tx.QueryRowContext(ctx, "SELECT status FROM engine.orders WHERE shop=$1 AND buyer=$2 AND id=$3 FOR UPDATE", r.shop, r.buyer, in.Order).Scan(&status); e != nil {
-				return e
+			result, err := payments.RequestRefund(ctx, r, payments.Buyer{ShopID: shop, UserID: buyer}, in.Order, in.Key, digest(string(raw)), uuid(), uuid(), in.Refund)
+			out = object{"id": result.ID, "replayed": result.Replayed}
+			return err
+		case "orders":
+			var raw json.RawMessage
+			err = r.tx.QueryRowContext(ctx, `SELECT coalesce(jsonb_agg(t ORDER BY expires DESC),'[]') FROM (
+    SELECT o.id,o.status,o.quote_snapshot snapshot,o.total_irr amount,o.expires_at expires,a.id attempt,a.status payment,a.details->>'cancellation' cancellation,a.provider,c.id charge,c.disposition
+    FROM orders o JOIN payment_attempts a ON a.order_id=o.id LEFT JOIN verified_charges c ON c.attempt_id=a.id WHERE o.shop_id=$1 AND o.buyer_user_id=$2) t`, shop, buyer).Scan(&raw)
+			out = raw
+			return err
+		case "cart":
+			if in.Items == nil {
+				var raw json.RawMessage
+				err = r.tx.QueryRowContext(ctx, `SELECT coalesce(jsonb_object_agg(i.variant_id,i.quantity),'{}') FROM carts c JOIN cart_items i ON i.cart_id=c.id WHERE c.shop_id=$1 AND c.user_id=$2`, shop, buyer).Scan(&raw)
+				out = raw
+				return err
 			}
+			if len(in.Items) > 100 {
+				return invalid
+			}
+			if err = orders.Mutate(ctx, r, buyer, shop, "", nil); err != nil {
+				return err
+			}
+			for id, n := range in.Items {
+				if n < 1 || n > 999 {
+					return invalid
+				}
+				if err = orders.Mutate(ctx, r, buyer, shop, id, &n); err != nil {
+					return err
+				}
+			}
+			out = in.Items
+			return nil
+		case "cancel":
+			var status, aid, provider string
+			err = r.tx.QueryRowContext(ctx, `SELECT o.status,a.id,a.provider FROM orders o JOIN payment_attempts a ON a.order_id=o.id WHERE o.shop_id=$1 AND o.buyer_user_id=$2 AND o.id=$3 FOR UPDATE OF o`, shop, buyer, in.Order).Scan(&status, &aid, &provider)
+			if err != nil {
+				return err
+			}
+			out = object{"order": in.Order}
 			if status == "cancelled" {
 				return nil
 			}
 			if status != "pending" {
 				return conflict
 			}
-			if e := r.Release(ctx, in.Order); e != nil {
-				return e
+			if err = r.Release(ctx, in.Order); err != nil {
+				return err
 			}
-			if e := r.exec("UPDATE engine.orders SET status='cancelled' WHERE shop=$1 AND id=$2", r.shop, in.Order); e != nil {
-				return e
-			}
-			var aid, provider string
-			if e := r.tx.QueryRowContext(ctx, "SELECT id,provider FROM engine.attempts WHERE shop=$1 AND order_id=$2", r.shop, in.Order).Scan(&aid, &provider); e != nil {
-				return e
+			if err = r.exec("UPDATE orders SET status='cancelled' WHERE shop_id=$1 AND id=$2", shop, in.Order); err != nil {
+				return err
 			}
 			if g := r.config.Gateways[provider]; g.Endpoint != "" && g.Cancel {
 				return r.enqueue("cancel", aid, time.Now())
 			}
 			return nil
-		})
-		return object{"order": in.Order}, e
-	}
-	var q orders.Quote
-	var order, attempt string
-	err := r.atomic(func() error {
-		var owner string
-		if err := r.tx.QueryRowContext(ctx, "SELECT id FROM engine.buyers WHERE shop=$1 AND id=$2 AND verified FOR UPDATE", r.shop, r.buyer).Scan(&owner); err != nil {
-			return unauthorized
-		}
-		var prior orders.Quote
-		if action == "checkout" {
+		case "quote":
+			q, err := orders.Calculate(ctx, r, buyer, shop, in.Destination)
+			if err != nil {
+				return err
+			}
+			if err = orders.Save(ctx, r, buyer, &q); err != nil {
+				return err
+			}
+			out = q
+			return nil
+		case "checkout":
 			if !identifier.MatchString(in.Key) || in.Quote == "" {
 				return invalid
 			}
-			var existing, provider string
-			e := r.tx.QueryRowContext(ctx, `SELECT o.id,a.id,o.quote,a.provider FROM engine.orders o JOIN engine.attempts a ON (a.shop,a.order_id)=(o.shop,o.id)
- WHERE o.shop=$1 AND o.buyer=$2 AND o.request_key=$3`, r.shop, r.buyer, in.Key).Scan(&order, &attempt, &existing, &provider)
-			if e == nil {
-				if existing != in.Quote || provider != in.Provider {
-					return conflict
-				}
-				return nil
+			result, err = orders.Place(ctx, r, orders.Purchase{Buyer: buyer, Shop: shop, Key: in.Key, QuoteID: in.Quote, PaymentMethod: in.Provider})
+			if err != nil || result.Replacement != nil || result.Replayed {
+				return err
 			}
-			if e != sql.ErrNoRows {
-				return e
-			}
-			if _, ok := r.config.Gateways[in.Provider]; !ok {
-				return invalid
-			}
-			var raw []byte
-			e = r.tx.QueryRowContext(ctx, `SELECT snapshot FROM engine.quotes WHERE shop=$1 AND id=$2 AND buyer=$3 AND expires>now()
- AND NOT EXISTS(SELECT 1 FROM engine.orders WHERE shop=$1 AND quote=$2) FOR UPDATE`, r.shop, in.Quote, r.buyer).Scan(&raw)
-			if e != nil || json.Unmarshal(raw, &prior) != nil {
-				return conflict
-			}
-			in.Destination = prior.Destination
+			return orders.Mutate(ctx, r, buyer, shop, "", nil)
 		}
-		var e error
-		q, e = orders.Calculate(ctx, pricing{r}, r.buyer, r.shop, in.Destination)
-		if e != nil {
-			return conflict
-		}
-		if action == "quote" {
-			q.ID = id()
-			q.ExpiresAt = time.Now().UTC().Add(10 * time.Minute)
-			raw, _ := json.Marshal(q)
-			return r.exec("INSERT INTO engine.quotes VALUES($1,$2,$3,$4,$5)", r.shop, q.ID, r.buyer, string(raw), q.ExpiresAt)
-		}
-		if orders.Fingerprint(q) != orders.Fingerprint(prior) {
-			return conflict
-		}
-		for _, item := range q.Items {
-			n, e := inventory.Reserve(ctx, r, r.shop, item.VariantID, item.Quantity)
-			if e != nil {
-				return e
-			}
-			if n != 1 {
-				return conflict
-			}
-		}
-		order, attempt = id(), id()
-		expires := time.Now().UTC().Add(15 * time.Minute)
-		raw, _ := json.Marshal(prior)
-		if e = r.exec("INSERT INTO engine.orders VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8)", r.shop, order, r.buyer, in.Key, in.Quote, string(raw), q.Total, expires); e != nil {
-			return e
-		}
-		if e = r.exec("INSERT INTO engine.attempts(shop,id,order_id,provider,status) VALUES($1,$2,$3,$4,'new')", r.shop, attempt, order, in.Provider); e != nil {
-			return e
-		}
-		if e = r.exec("DELETE FROM engine.carts WHERE shop=$1 AND buyer=$2", r.shop, r.buyer); e != nil {
-			return e
-		}
-		if e = r.enqueue("expire", order, expires); e != nil {
-			return e
-		}
-		return r.enqueue("payment", attempt, time.Now())
+		return invalid
 	})
-	if err != nil {
-		return nil, err
+	var code fault.Code
+	if errors.As(e, &code) || result.Replacement != nil {
+		return nil, conflict
 	}
-	if action == "quote" {
-		return q, nil
+	if e != nil || action != "checkout" {
+		return out, e
 	}
-	r.process("payment", attempt)
-	return r.paymentInfo(order, attempt)
-}
-func (r *request) listOrders(buyer string) (any, error) {
-	var raw []byte
-	e := r.DB.QueryRowContext(r.Context(), `SELECT coalesce(jsonb_agg(t ORDER BY expires DESC),'[]') FROM (
- SELECT o.id,o.buyer,o.status,o.snapshot,o.amount,o.expires,a.id attempt,a.status payment,a.details->>'cancellation' cancellation,a.provider,c.id charge,c.disposition
- FROM engine.orders o JOIN engine.attempts a ON a.shop=o.shop AND a.order_id=o.id
- LEFT JOIN engine.charges c ON c.shop=a.shop AND c.attempt=a.id WHERE o.shop=$1 AND ($2='' OR o.buyer=$2)) t`, r.shop, buyer).Scan(&raw)
-	return json.RawMessage(raw), e
+	r.process("payment", result.AttemptID)
+	return r.paymentInfo(result.OrderID, result.AttemptID)
 }

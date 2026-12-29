@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
+	"maps"
 
 	"net/http"
 	"net/url"
@@ -20,6 +22,22 @@ func (r *request) enqueue(kind, key string, due time.Time) error {
 	return r.exec(`INSERT INTO engine.jobs(shop,id,kind,payload,due) VALUES($1,$2,$3,jsonb_build_object('key',$4::text),$5)`, r.shop, kind+"-"+key, kind, key, due)
 }
 func (s *Server) Work(ctx context.Context) {
+	if s.storage != nil {
+		go func() {
+			tick := time.NewTicker(time.Minute)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+					if err := s.cleanupImages(ctx); err != nil {
+						log.Printf("image cleanup failed (%T)", err)
+					}
+				}
+			}
+		}()
+	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	slots := make(chan struct{}, 8)
@@ -76,6 +94,9 @@ func (r *request) process(kind, key string) {
 	}
 	done := false
 	switch kind {
+	case "refund-deadline":
+		_, err := r.DB.ExecContext(ctx, `UPDATE order_support_workflows SET response_overdue_at=response_due_at WHERE shop_id=shop_uuid($1) AND id=$2 AND responded_at IS NULL AND response_overdue_at IS NULL AND response_due_at <= now()`, r.shop, key)
+		done = err == nil
 	case "expire":
 		done = r.expire(key) == nil
 	case "payment":
@@ -94,11 +115,26 @@ func (r *request) process(kind, key string) {
 func (r *request) load(key string) (operation, string, error) {
 	a := operation{Attempt: key, Shop: r.shop, Callback: r.Config.PublicURL + "/return/" + r.shop + "/" + key}
 	var raw, details []byte
-	var status string
-	e := r.DB.QueryRowContext(r.Context(), `SELECT a.provider,a.order_id,a.status,coalesce(a.reference,''),o.amount,o.snapshot,a.details
- FROM engine.attempts a JOIN engine.orders o ON o.shop=a.shop AND o.id=a.order_id WHERE a.shop=$1 AND a.id=$2`, r.shop, key).Scan(&a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &raw, &details)
+	var status, fingerprint string
+	e := r.DB.QueryRowContext(r.Context(), `SELECT a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),o.total_irr,o.quote_snapshot,a.details,g.fingerprint
+ FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &raw, &details, &fingerprint)
 	if e != nil {
 		return a, status, e
+	}
+	g, ok := r.config.Gateways[a.Provider]
+	if !ok || g.fingerprint() != fingerprint {
+		found := false
+		for _, old := range r.config.PreviousGateways[a.Provider] {
+			if old.valid(a.Provider) && old.fingerprint() == fingerprint {
+				r.config.Gateways = maps.Clone(r.config.Gateways)
+				r.config.Gateways[a.Provider] = old
+				found = true
+				break
+			}
+		}
+		if !found {
+			return a, status, conflict
+		}
 	}
 	var d struct{ Return url.Values }
 	if json.Unmarshal(raw, &a.Quote) != nil || json.Unmarshal(details, &d) != nil {
@@ -123,9 +159,9 @@ func (r *request) pay(key string) bool {
 		return false
 	}
 	switch status {
-	case "new":
-		res, e := r.DB.ExecContext(ctx, `UPDATE engine.attempts a SET status='unknown' FROM engine.orders o WHERE a.shop=$1 AND a.id=$2 AND a.status='new'
- AND (o.shop,o.id)=(a.shop,a.order_id) AND o.status='pending' AND o.expires>now()`, r.shop, key)
+	case "initiating":
+		res, e := r.DB.ExecContext(ctx, `UPDATE engine.payment_attempts a SET status='unknown' FROM engine.orders o WHERE a.shop_id=shop_uuid($1) AND a.id=$2 AND a.status='initiating'
+ AND (o.shop_id,o.id)=(a.shop_id,a.order_id) AND o.status='pending' AND o.expires_at>now()`, r.shop, key)
 		if e != nil {
 			return false
 		}
@@ -156,7 +192,7 @@ func (r *request) pay(key string) bool {
 		return false
 	}
 	if v.Outcome == "rejected" && a.Operation == "start" {
-		_, e = r.DB.ExecContext(ctx, "UPDATE engine.attempts SET status='failed' WHERE shop=$1 AND id=$2 AND status='unknown'", r.shop, key)
+		_, e = r.DB.ExecContext(ctx, "UPDATE engine.payment_attempts SET status='failed' WHERE shop_id=shop_uuid($1) AND id=$2 AND status='unknown'", r.shop, key)
 		return e == nil
 	}
 	if a.Operation == "start" || status == "unknown" {
@@ -164,7 +200,7 @@ func (r *request) pay(key string) bool {
 			return false
 		}
 		info, _ := json.Marshal(object{"url": v.URL, "form": v.Form})
-		_, e = r.DB.ExecContext(ctx, `UPDATE engine.attempts SET status='pending',reference=nullif($3,''),details=details || $4::jsonb WHERE shop=$1 AND id=$2 AND status='unknown'`, r.shop, key, v.Reference, string(info))
+		_, e = r.DB.ExecContext(ctx, `UPDATE engine.payment_attempts SET status='pending',provider_reference=nullif($3,''),details=details || $4::jsonb WHERE shop_id=shop_uuid($1) AND id=$2 AND status='unknown'`, r.shop, key, v.Reference, string(info))
 		if e != nil {
 			return false
 		}
@@ -178,13 +214,24 @@ func (r *request) pay(key string) bool {
 func (r *request) paymentInfo(order, attempt string) (any, error) {
 	var raw []byte
 	err := r.DB.QueryRowContext(r.Context(), `SELECT jsonb_build_object('order',o.id,'attempt',a.id,'status',a.status,'order_status',o.status,
- 'url',case when o.status='pending' and a.status='pending' and o.expires>now() then a.details->'url' end,'form',a.details->'form')
- FROM engine.attempts a JOIN engine.orders o ON (o.shop,o.id)=(a.shop,a.order_id)
- WHERE a.shop=$1 AND a.id=$2 AND a.order_id=$3 AND o.buyer=$4`, r.shop, attempt, order, r.buyer).Scan(&raw)
+ 'url',case when o.status='pending' and a.status='pending' and o.expires_at>now() then a.details->'url' end,'form',a.details->'form')
+ FROM engine.payment_attempts a JOIN engine.orders o ON (o.shop_id,o.id)=(a.shop_id,a.order_id)
+ WHERE a.shop_id=shop_uuid($1) AND a.id=$2 AND a.order_id=$3 AND o.buyer_user_id=$4`, r.shop, attempt, order, r.commerceBuyer).Scan(&raw)
 	return json.RawMessage(raw), err
 }
 func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 	shop, key := req.PathValue("shop"), req.PathValue("id")
+	if _, ok := s.Config.Shops[shop]; !ok {
+		respond(w, nil, unauthorized)
+		return
+	}
+	var mapped string
+	if err := s.DB.QueryRowContext(req.Context(), "SELECT mapped FROM imported_ids WHERE shop=$1 AND entity='attempts' AND original=$2", shop, key).Scan(&mapped); err == nil {
+		key = mapped
+	} else if err != sql.ErrNoRows {
+		respond(w, nil, err)
+		return
+	}
 	r := &request{Server: s, Request: req, shop: shop, config: s.Config.Shops[shop]}
 	req.Body = http.MaxBytesReader(w, req.Body, 16384)
 	a, status, e := r.load(key)
@@ -217,7 +264,7 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 	}
 	data, _ := json.Marshal(req.Form)
 	e = r.atomic(func() error {
-		if e := r.exec(`UPDATE engine.attempts SET details=jsonb_set(details,'{return}',$3::jsonb) WHERE shop=$1 AND id=$2 AND status='pending'`, shop, key, string(data)); e != nil {
+		if e := r.exec(`UPDATE engine.payment_attempts SET details=jsonb_set(details,'{return}',$3::jsonb) WHERE shop_id=shop_uuid($1) AND id=$2 AND status='pending'`, shop, key, string(data)); e != nil {
 			return e
 		}
 		return r.exec("UPDATE engine.jobs SET due=now() WHERE shop=$1 AND id=$2", shop, "payment-"+key)
@@ -230,6 +277,17 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 
 func (s *Server) bale(w http.ResponseWriter, req *http.Request) {
 	shop, key := req.PathValue("shop"), req.PathValue("id")
+	if _, ok := s.Config.Shops[shop]; !ok {
+		respond(w, nil, unauthorized)
+		return
+	}
+	var mapped string
+	if err := s.DB.QueryRowContext(req.Context(), "SELECT mapped FROM imported_ids WHERE shop=$1 AND entity='attempts' AND original=$2", shop, key).Scan(&mapped); err == nil {
+		key = mapped
+	} else if err != sql.ErrNoRows {
+		respond(w, nil, err)
+		return
+	}
 	g := s.Config.Shops[shop].Gateways["bale"]
 	if g.Secret == "" || !match("Bearer "+g.Secret, req.Header.Get("Authorization")) {
 		respond(w, nil, unauthorized)
@@ -249,7 +307,7 @@ func (s *Server) bale(w http.ResponseWriter, req *http.Request) {
 	payload := key + "." + mac(g.Secret, shop+":"+key)
 	if in.Receipt == "" {
 		var open bool
-		if status != "pending" || s.DB.QueryRowContext(req.Context(), "SELECT status='pending' AND expires>now() FROM engine.orders WHERE shop=$1 AND id=$2", shop, a.Order).Scan(&open) != nil || !open {
+		if status != "pending" || s.DB.QueryRowContext(req.Context(), "SELECT status='pending' AND expires_at>now() FROM engine.orders WHERE shop_id=shop_uuid($1) AND id=$2", shop, a.Order).Scan(&open) != nil || !open {
 			respond(w, nil, conflict)
 			return
 		}
@@ -265,9 +323,7 @@ func (s *Server) bale(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *request) admin(action string) (any, error) {
-	if action == "orders-admin" {
-		return r.listOrders("")
-	}
+
 	var in struct {
 		Charge, Key, Attempt, Outcome, TrackID string
 		Amount                                 int64
@@ -316,9 +372,9 @@ func (r *request) admin(action string) (any, error) {
 	}
 	err := r.atomic(func() error {
 		var limit, used int64
-		var provider string
-		if e := r.tx.QueryRowContext(ctx, `SELECT c.amount,a.provider FROM engine.charges c JOIN engine.attempts a ON (a.shop,a.id)=(c.shop,c.attempt)
- WHERE c.shop=$1 AND c.id=$2 FOR UPDATE OF c`, r.shop, in.Charge).Scan(&limit, &provider); e != nil {
+		var provider, attempt string
+		if e := r.tx.QueryRowContext(ctx, `SELECT c.amount_irr,a.provider,a.id FROM engine.verified_charges c JOIN engine.payment_attempts a ON (a.shop_id,a.id)=(c.shop_id,c.attempt_id)
+ WHERE c.shop_id=shop_uuid($1) AND c.id=$2 FOR UPDATE OF c`, r.shop, in.Charge).Scan(&limit, &provider, &attempt); e != nil {
 			return e
 		}
 		var old string
@@ -333,7 +389,7 @@ func (r *request) admin(action string) (any, error) {
 		if e != sql.ErrNoRows {
 			return e
 		}
-		if e = r.tx.QueryRowContext(ctx, "SELECT coalesce(sum(amount),0) FROM engine.refunds WHERE shop=$1 AND charge=$2 AND status!='failed'", r.shop, in.Charge).Scan(&used); e != nil {
+		if used, e = r.refundTotal(ctx, attempt); e != nil {
 			return e
 		}
 		if in.Amount > limit-used {
@@ -344,7 +400,7 @@ func (r *request) admin(action string) (any, error) {
 		if gateway.Endpoint != "" && gateway.Refund {
 			state = "new"
 		}
-		if e = r.exec("INSERT INTO engine.refunds VALUES ($1,$2,$3,$4,$5)", r.shop, in.Key, in.Charge, in.Amount, state); e != nil {
+		if e = r.exec("INSERT INTO engine.refunds(shop,id,charge,amount,status) VALUES ($1,$2,$3,$4,$5)", r.shop, in.Key, in.Charge, in.Amount, state); e != nil {
 			return e
 		}
 		if state == "new" {
@@ -362,7 +418,7 @@ func (r *request) cancelGateway(key string) bool {
 	if e != nil {
 		return false
 	}
-	if status == "new" || status == "verified" || status == "failed" {
+	if status == "initiating" || status == "verified" || status == "failed" {
 		return true
 	}
 	g := r.config.Gateways[a.Provider]
@@ -375,8 +431,8 @@ func (r *request) cancelGateway(key string) bool {
 	a.OperationID = "cancel:" + key
 	a.Return = nil
 	var claimed string
-	e = r.DB.QueryRowContext(r.Context(), `UPDATE engine.attempts SET details=jsonb_set(details,'{cancellation}','"unknown"')
- WHERE shop=$1 AND id=$2 AND status='pending' AND NOT details ? 'cancellation' RETURNING id`, r.shop, key).Scan(&claimed)
+	e = r.DB.QueryRowContext(r.Context(), `UPDATE engine.payment_attempts SET details=jsonb_set(details,'{cancellation}','"unknown"')
+ WHERE shop_id=shop_uuid($1) AND id=$2 AND status='pending' AND NOT details ? 'cancellation' RETURNING id`, r.shop, key).Scan(&claimed)
 	switch e {
 	case nil:
 		a.Operation = "cancel"
@@ -392,7 +448,7 @@ func (r *request) cancelGateway(key string) bool {
 	if e != nil || v.Outcome != "success" && v.Outcome != "failed" {
 		return false
 	}
-	_, e = r.DB.ExecContext(r.Context(), `UPDATE engine.attempts SET details=jsonb_set(details,'{cancellation}',to_jsonb($3::text)) WHERE shop=$1 AND id=$2`, r.shop, key, v.Outcome)
+	_, e = r.DB.ExecContext(r.Context(), `UPDATE engine.payment_attempts SET details=jsonb_set(details,'{cancellation}',to_jsonb($3::text)) WHERE shop_id=shop_uuid($1) AND id=$2`, r.shop, key, v.Outcome)
 	return e == nil
 }
 
@@ -400,7 +456,7 @@ func (r *request) refund(key string) bool {
 	ctx := r.Context()
 	var attempt, status string
 	var amount int64
-	if r.DB.QueryRowContext(ctx, `SELECT c.attempt,f.status,f.amount FROM engine.refunds f JOIN engine.charges c ON (c.shop,c.id)=(f.shop,f.charge) WHERE f.shop=$1 AND f.id=$2`, r.shop, key).Scan(&attempt, &status, &amount) != nil {
+	if r.DB.QueryRowContext(ctx, `SELECT c.attempt_id,f.status,f.amount FROM engine.refunds f JOIN engine.verified_charges c ON (c.shop_id,c.id)=(f.shop_id,f.charge) WHERE f.shop=$1 AND f.id=$2`, r.shop, key).Scan(&attempt, &status, &amount) != nil {
 		return false
 	}
 	a, _, e := r.load(attempt)

@@ -3,7 +3,6 @@ package host
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +16,7 @@ import (
 
 	"inshopa.ir/engine/core/orders"
 	"inshopa.ir/engine/internal/database"
+	"inshopa.ir/engine/management/contracttest"
 )
 
 func TestStandalone(t *testing.T) {
@@ -24,7 +24,7 @@ func TestStandalone(t *testing.T) {
 	if dsn == "" {
 		t.Skip("requires isolated inshopa_engine_test")
 	}
-	db, err := sql.Open("postgres", dsn)
+	db, err := database.Open(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestStandalone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	shop, key, secret := id(), id()+id(), id()+id()
+	shop, key, secret := uuid(), id()+id(), id()+id()
 	_, err = db.Exec("INSERT INTO engine.shops(id,name) VALUES($1,'test')", shop)
 	if err != nil {
 		t.Fatal(err)
@@ -67,6 +67,10 @@ func TestStandalone(t *testing.T) {
 	storage := os.Getenv("ENGINE_TEST_S3")
 	if storage != "" {
 		cfg.Storage = Storage{Endpoint: storage, Region: "us-east-1", Bucket: "enginetest", AccessKey: id(), SecretKey: id()}
+		if os.Getenv("TEST_S3_ACCESS_KEY") != "" {
+			cfg.Storage.AccessKey = os.Getenv("TEST_S3_ACCESS_KEY")
+			cfg.Storage.SecretKey = os.Getenv("TEST_S3_SECRET_KEY")
+		}
 		if e := InitBucket(ctx, cfg.Storage); e != nil {
 			t.Fatal(e)
 		}
@@ -102,9 +106,28 @@ func TestStandalone(t *testing.T) {
 			t.Fatal("storage mismatch")
 		}
 	}
+	var variant string
 	put := func(price int) {
 		t.Helper()
-		ok("product", "", object{"id": "product", "published": true, "title": "Book", "variants": []object{{"id": "v", "price": price, "stock": 1}}})
+		if variant != "" {
+			if _, e := db.Exec("UPDATE product_variants SET price_irr=$3, stock_available=1 WHERE shop_id=$1 AND id=$2", shop, variant, price); e != nil {
+				t.Fatal(e)
+			}
+			return
+		}
+		raw, _ := json.Marshal(object{"title": "Book", "status": "published", "price_irr": price, "stock_available": 1})
+		req := httptest.NewRequest("POST", "/v1/shops/"+shop+"/products", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+key)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		var created struct {
+			Variant struct{ ID string } `json:"default_variant"`
+		}
+		if rec.Code != 201 || json.Unmarshal(rec.Body.Bytes(), &created) != nil || created.Variant.ID == "" {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+		variant = created.Variant.ID
+
 	}
 	// Seed only the delivery boundary. Verification, linking, password hashing
 	// and all sessions run through the same HTTP handlers as a shop.
@@ -146,7 +169,7 @@ func TestStandalone(t *testing.T) {
 	for i := range 2 {
 		session := ok("identity", "", object{"identity": claims{"example", id(), fmt.Sprintf("+98912123456%d", i), true}})["session"].(string)
 		sessions = append(sessions, session)
-		ok("cart", session, object{"items": object{"v": 1}})
+		ok("cart", session, object{"items": object{variant: 1}})
 		quotes = append(quotes, ok("quote", session, dest)["id"].(string))
 	}
 	put(11000)
@@ -206,11 +229,60 @@ func TestStandalone(t *testing.T) {
 	}
 	var charge string
 	var stock, held int
-	err = db.QueryRow("SELECT c.id,v.stock,v.reserved FROM engine.charges c JOIN engine.variants v ON c.shop=v.shop WHERE c.shop=$1 AND c.attempt=$2 AND c.disposition='accepted'", shop, aid).Scan(&charge, &stock, &held)
+	err = db.QueryRow("SELECT c.id,v.stock_available,(select coalesce(sum(quantity),0) from inventory_reservations where variant_id=v.id and status='held') FROM verified_charges c JOIN product_variants v ON c.shop_id=v.shop_id WHERE c.shop_id=$1 AND c.attempt_id=$2 AND c.disposition='accepted'", shop, aid).Scan(&charge, &stock, &held)
 	if err != nil || stock != 0 || held != 0 || starts.Load() != 1 {
 		t.Fatal("settlement", err, stock, held)
 	}
-	ok("refund", "", object{"charge": charge, "amount": 11100, "key": "refund1"})
+	seller := func(method, path string, body object, want int) object {
+		t.Helper()
+		buf, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, "/v1/shops/"+shop+path, bytes.NewReader(buf))
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Idempotency-Key", "return-key")
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		var got object
+		if rec.Code != want || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+			t.Fatal(method, path, rec.Code, rec.Body.String())
+		}
+		return got
+	}
+	orderPath := "/orders/" + win.v["order"].(string)
+	if seller("GET", orderPath, nil, 200)["status"] != "paid" {
+		t.Fatal("missing seller payment")
+	}
+	seller("PATCH", orderPath+"/fulfillment", object{"status": "processing", "expected": object{"status": "pending", "tracking": ""}}, 200)
+	seller("POST", "/gateway-versions", object{"provider": "saman", "test_mode": true}, 201)
+	seller("PATCH", "/payment-methods/saman", object{"enabled": false}, 200)
+	s, e = New(db, cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, item := range seller("GET", "/gateway-versions", nil, 200)["payment_methods"].([]any) {
+		if row := item.(object); row["provider"] == "saman" && row["enabled"] != false {
+			t.Fatal("overwritten settings")
+		}
+	}
+	seller("PATCH", "/payment-methods/saman", object{"enabled": true}, 200)
+	body := object{"order": win.v["order"], "key": "customer-1", "refund": object{"requested_amount_irr": 100, "reason": "damaged"}}
+	if code, _ := call("request-refund", sessions[lose.i], body); code == 200 {
+		t.Fatal("other buyer request allowed")
+	}
+	rid := ok("request-refund", sessions[win.i], body)["id"].(string)
+	if ok("request-refund", sessions[win.i], body)["replayed"] != true {
+		t.Fatal("refund replay")
+	}
+	seller("PATCH", "/refund-requests/"+rid, object{"action": "approve", "approved_amount_irr": 100, "response": "approved"}, 200)
+	record := object{"action": "record_return", "returned_amount_irr": 100, "external_namespace": "manual", "external_reference": "return-id", "response": "returned"}
+	for i := range 2 {
+		if seller("PATCH", "/refund-requests/"+rid, record, 200)["replayed"] != (i == 1) {
+			t.Fatal("duplicate return")
+		}
+	}
+	if code, _ := call("refund", "", object{"charge": charge, "amount": 11100, "key": "overrun"}); code != 409 {
+		t.Fatal("manual refund not counted")
+	}
+	ok("refund", "", object{"charge": charge, "amount": 11000, "key": "refund1"})
 	run("refund", "refund1")
 	if v := ok("refund-status", "", object{"key": "refund1"}); v["status"] != "success" {
 		t.Fatal("refund", v)
@@ -224,17 +296,17 @@ func TestStandalone(t *testing.T) {
 	expiredQuote := ok("quote", sessions[lose.i], dest)["id"]
 	lateResult := ok("checkout", sessions[lose.i], object{"quote": expiredQuote, "provider": "saman", "key": "late"})
 	lateOrder := lateResult["order"].(string)
-	if _, e := db.Exec("UPDATE engine.orders SET expires=now()-interval '1 second' WHERE shop=$1 AND id=$2", shop, lateOrder); e != nil {
+	if _, e := db.Exec("UPDATE engine.orders SET expires_at=now()-interval '1 second' WHERE shop_id=$1 AND id=$2", shop, lateOrder); e != nil {
 		t.Fatal(e)
 	}
 	run("expire", lateOrder)
 	run("expire", lateOrder)
-	if _, e := db.Exec("UPDATE engine.variants SET stock=0 WHERE shop=$1 AND id='v'", shop); e != nil {
+	if _, e := db.Exec("UPDATE product_variants SET stock_available=0 WHERE shop_id=$1 AND id=$2", shop, variant); e != nil {
 		t.Fatal(e)
 	}
 	ok("payment-review", "", object{"attempt": lateResult["attempt"], "outcome": "success"})
 	var disposition string
-	if e := db.QueryRow("SELECT disposition FROM engine.charges WHERE shop=$1 AND attempt=$2", shop, lateResult["attempt"]).Scan(&disposition); e != nil || disposition != "stock_unavailable" {
+	if e := db.QueryRow("SELECT disposition FROM verified_charges WHERE shop_id=$1 AND attempt_id=$2", shop, lateResult["attempt"]).Scan(&disposition); e != nil || disposition != "stock_unavailable" {
 		t.Fatal("late disposition", disposition, e)
 	}
 	ok("logout", sessions[win.i], object{})
@@ -260,5 +332,51 @@ func TestShopAuthorization(t *testing.T) {
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != 401 {
 		t.Fatal("cross-shop request")
+	}
+}
+
+func TestSharedManagement(t *testing.T) {
+	dsn := os.Getenv("ENGINE_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated inshopa_engine_test")
+	}
+	db, e := database.Open(dsn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	var name string
+	if e = db.QueryRow("select current_database()").Scan(&name); e != nil || name != "inshopa_engine_test" {
+		t.Fatal("requires isolated test database")
+	}
+	if e = database.Migrate(t.Context(), db); e != nil {
+		t.Fatal(e)
+	}
+	shop, key, other, otherKey := uuid(), id()+id(), uuid(), id()+id()
+	if _, e = db.Exec("INSERT INTO shops(id,name) VALUES($1,'A'),($2,'B')", shop, other); e != nil {
+		t.Fatal(e)
+	}
+	c := Config{PublicURL: "http://localhost:8080", Shops: map[string]Shop{shop: {Key: key, Cities: map[string][]string{"tehran": {"tehran"}}, Gateways: map[string]Gateway{"saman": {Sandbox: true}}}, other: {Key: otherKey}}}
+	if url := os.Getenv("TEST_S3_ENDPOINT"); url != "" {
+		c.Storage = Storage{Endpoint: url, Region: "us-east-1", Bucket: os.Getenv("TEST_S3_BUCKET"), AccessKey: os.Getenv("TEST_S3_ACCESS_KEY"), SecretKey: os.Getenv("TEST_S3_SECRET_KEY")}
+	}
+	s, e := New(db, c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	h := s.Handler()
+	for _, tc := range []struct{ key, header string }{{otherKey, shop}, {key, other}} {
+		req := httptest.NewRequest("GET", "/v1/shops/"+shop+"/products", nil)
+		req.Header.Set("Authorization", "Bearer "+tc.key)
+		req.Header.Set("X-Shop-ID", tc.header)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 401 {
+			t.Fatal("foreign access", rec.Code)
+		}
+	}
+	contracttest.Seller(t, h, shop, map[string]string{"Authorization": "Bearer " + key}, s.storage != nil)
+	if err := s.cleanupImages(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }
