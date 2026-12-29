@@ -11,6 +11,7 @@ type Fields struct {
 	SEODescription         *string `json:"seo_description"`
 	Title                  *string `json:"title"`
 	Description            *string `json:"description"`
+	Content                *string `json:"content"`
 	Status                 *string `json:"status"`
 	DigipayBrand           *string `json:"digipay_brand"`
 	SnappPayCategory       *string `json:"snapppay_category"`
@@ -37,6 +38,7 @@ func (patch Patch) Apply(current *Product) error {
 		patchProductField(&next.SEODescription, patch.SEODescription, expected.SEODescription),
 		patchProductField(&next.Title, patch.Title, expected.Title),
 		patchProductField(&next.Description, patch.Description, expected.Description),
+		patchProductField(&next.Content, patch.Content, expected.Content),
 		patchProductField(&next.Status, patch.Status, expected.Status),
 		patchProductField(&next.DigipayBrand, patch.DigipayBrand, expected.DigipayBrand),
 		patchProductField(&next.DigipayProductType, patch.DigipayProductType, expected.DigipayProductType),

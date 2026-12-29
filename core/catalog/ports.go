@@ -229,6 +229,7 @@ type CreateProductInput struct {
 	ShopID                 string
 	Title                  string
 	Description            string
+	Content                string
 	Status                 string
 	FeaturedWeight         int16
 	DigipayBrand           value.String
@@ -242,6 +243,7 @@ type CreateProductRecord struct {
 	ShopID                 string
 	Title                  string
 	Description            string
+	Content                string
 	Status                 string
 	VariantMode            string
 	CreatedAt              time.Time
@@ -307,6 +309,7 @@ type LockProductRecord struct {
 	ShopID                 string
 	Title                  string
 	Description            string
+	Content                string
 	Status                 string
 	VariantMode            string
 	CreatedAt              time.Time
@@ -465,6 +468,7 @@ type SetSimpleModeRecord struct {
 	ShopID                 string
 	Title                  string
 	Description            string
+	Content                string
 	Status                 string
 	VariantMode            string
 	CreatedAt              time.Time
@@ -490,6 +494,7 @@ type UpdateProductInput struct {
 	SeoDescription         string
 	Title                  string
 	Description            string
+	Content                string
 	Status                 string
 	DigipayBrand           value.String
 	DigipayProductType     value.Int16
@@ -505,6 +510,7 @@ type UpdateProductRecord struct {
 	ShopID                 string
 	Title                  string
 	Description            string
+	Content                string
 	Status                 string
 	VariantMode            string
 	CreatedAt              time.Time
@@ -551,6 +557,7 @@ type GetProductRecord struct {
 	ShopID                 string
 	Title                  string
 	Description            string
+	Content                string
 	Status                 string
 	VariantMode            string
 	CreatedAt              time.Time

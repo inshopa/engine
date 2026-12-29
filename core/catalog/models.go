@@ -13,6 +13,7 @@ type Product struct {
 	ShopID                 string    `json:"shop_id"`
 	Title                  string    `json:"title"`
 	Description            string    `json:"description"`
+	Content                string    `json:"content,omitempty"`
 	Status                 string    `json:"status"`
 	VariantMode            string    `json:"variant_mode"`
 	FeaturedWeight         int16     `json:"featured_weight"`
@@ -45,6 +46,7 @@ type VariantOptionValue struct {
 type Input struct {
 	Title                  string  `json:"title"`
 	Description            string  `json:"description"`
+	Content                string  `json:"content"`
 	Status                 string  `json:"status"`
 	PriceIRR               int64   `json:"price_irr"`
 	StockAvailable         int64   `json:"stock_available"`

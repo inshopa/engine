@@ -40,7 +40,7 @@ func Create(ctx context.Context, store CreationStore, shopID, owner string, limi
 				return e
 			}
 			var e error
-			catalogCreateProductRow, catalogCreateProductErr := store.CreateProduct(ctx, CreateProductInput{ProductID: store.NewID(), ShopID: sid, Title: in.Title, Description: in.Description, Status: in.Status, SnapppayCategory: value.String{String: in.SnappPayCategory, Valid: in.SnappPayCategory != ""}, SnapppayCommissionType: value.Int32{Int32: in.SnappPayCommissionType, Valid: in.SnappPayCommissionType != 0}, DigipayBrand: value.String{String: in.DigipayBrand, Valid: in.DigipayBrand != ""}, DigipayProductType: value.Int16{Int16: in.DigipayProductType, Valid: in.DigipayProductType != 0}, FeaturedWeight: in.FeaturedWeight})
+			catalogCreateProductRow, catalogCreateProductErr := store.CreateProduct(ctx, CreateProductInput{ProductID: store.NewID(), ShopID: sid, Title: in.Title, Description: in.Description, Content: in.Content, Status: in.Status, SnapppayCategory: value.String{String: in.SnappPayCategory, Valid: in.SnappPayCategory != ""}, SnapppayCommissionType: value.Int32{Int32: in.SnappPayCommissionType, Valid: in.SnappPayCommissionType != 0}, DigipayBrand: value.String{String: in.DigipayBrand, Valid: in.DigipayBrand != ""}, DigipayProductType: value.Int16{Int16: in.DigipayProductType, Valid: in.DigipayProductType != 0}, FeaturedWeight: in.FeaturedWeight})
 			if catalogCreateProductErr == nil {
 				out = productOf(LockProductRecord(catalogCreateProductRow))
 			}
@@ -77,7 +77,7 @@ func Edit(ctx context.Context, store EditingStore, shopID, productID string, in 
 		if err := in.Apply(&out); err != nil {
 			return err
 		}
-		if len([]rune(out.SnappPayCategory)) > 200 || out.SnappPayCommissionType < 0 || out.DigipayProductType < 0 || out.DigipayProductType > 4 || !validProduct(out.Title, out.Description, out.Status) || out.FeaturedWeight < 0 || out.FeaturedWeight > 100 {
+		if len([]rune(out.SnappPayCategory)) > 200 || out.SnappPayCommissionType < 0 || out.DigipayProductType < 0 || out.DigipayProductType > 4 || !validProduct(out.Title, out.Description, out.Content, out.Status) || out.FeaturedWeight < 0 || out.FeaturedWeight > 100 {
 			return fault.InvalidProduct
 		}
 		if out.Status == "published" {
@@ -93,7 +93,7 @@ func Edit(ctx context.Context, store EditingStore, shopID, productID string, in 
 				return fault.NoActiveVariant
 			}
 		}
-		catalogUpdateProductRow, catalogUpdateProductErr := store.UpdateProduct(ctx, UpdateProductInput{SeoTitle: out.SEOTitle, SeoDescription: out.SEODescription, Title: out.Title, Description: out.Description, Status: out.Status, ShopID: out.ShopID, ProductID: out.ID, SnapppayCategory: value.String{String: out.SnappPayCategory, Valid: out.SnappPayCategory != ""}, SnapppayCommissionType: value.Int32{Int32: out.SnappPayCommissionType, Valid: out.SnappPayCommissionType != 0}, DigipayBrand: value.String{String: out.DigipayBrand, Valid: out.DigipayBrand != ""}, DigipayProductType: value.Int16{Int16: out.DigipayProductType, Valid: out.DigipayProductType != 0}, FeaturedWeight: out.FeaturedWeight})
+		catalogUpdateProductRow, catalogUpdateProductErr := store.UpdateProduct(ctx, UpdateProductInput{SeoTitle: out.SEOTitle, SeoDescription: out.SEODescription, Title: out.Title, Description: out.Description, Content: out.Content, Status: out.Status, ShopID: out.ShopID, ProductID: out.ID, SnapppayCategory: value.String{String: out.SnappPayCategory, Valid: out.SnappPayCategory != ""}, SnapppayCommissionType: value.Int32{Int32: out.SnappPayCommissionType, Valid: out.SnappPayCommissionType != 0}, DigipayBrand: value.String{String: out.DigipayBrand, Valid: out.DigipayBrand != ""}, DigipayProductType: value.Int16{Int16: out.DigipayProductType, Valid: out.DigipayProductType != 0}, FeaturedWeight: out.FeaturedWeight})
 		if catalogUpdateProductErr == nil {
 			out = productOf(LockProductRecord(catalogUpdateProductRow))
 		}
