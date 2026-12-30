@@ -95,7 +95,7 @@ func (r *request) auth(action string) (any, error) {
 	var err error
 	switch action {
 	case "identity":
-		if r.config.IdentityIssuer == "" || in.Identity.Issuer != r.config.IdentityIssuer || in.Identity.Issuer == "sms" || in.Identity.Issuer == "google" {
+		if r.config.IdentityIssuer == "" || in.Identity.Issuer != r.config.IdentityIssuer || in.Identity.Issuer == "inshopa-builtin" || in.Identity.Issuer == "customer-builtin" || in.Identity.Issuer == "sms" || in.Identity.Issuer == "google" {
 			return nil, unauthorized
 		}
 		in.Identity.Phone = normalize(in.Identity.Phone)
@@ -205,5 +205,13 @@ func (r *request) auth(action string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return r.issue(buyer)
+	result, err := r.issue(buyer)
+	if action == "google-return" && r.buyerGrant != nil && err == nil {
+		var verified bool
+		if err = r.DB.QueryRowContext(ctx, "SELECT verified FROM engine.buyers WHERE shop=$1 AND id=$2", r.shop, buyer).Scan(&verified); err != nil {
+			return nil, err
+		}
+		result.(object)["needs_phone"] = !verified
+	}
+	return result, err
 }

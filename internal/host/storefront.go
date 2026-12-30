@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 
 	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/core/orders"
+	"inshopa.ir/engine/dashboard"
 	"inshopa.ir/engine/management"
 	"inshopa.ir/engine/providers/snapppay"
 	"inshopa.ir/engine/storefront"
@@ -72,7 +74,8 @@ func (s *Server) storefront(m *http.ServeMux) {
 		w.Header().Set("X-Request-ID", uuid())
 		shop := req.Header.Get("X-Shop-ID")
 		cfg, ok := s.Config.Shops[shop]
-		if !ok || cfg.StorefrontKey == "" || !match("Bearer "+cfg.StorefrontKey, req.Header.Get("Authorization")) {
+		token, delegated := strings.CutPrefix(req.Header.Get("Authorization"), "Storefront ")
+		if !ok || !delegated && (cfg.StorefrontKey == "" || !match("Bearer "+cfg.StorefrontKey, req.Header.Get("Authorization"))) {
 			fail(w, req, unauthorized)
 			return
 		}
@@ -83,9 +86,18 @@ func (s *Server) storefront(m *http.ServeMux) {
 			return
 		}
 		r.Request = req.WithContext(context.WithValue(req.Context(), actorKey{}, r))
+		if delegated {
+			if err := r.authorizeBuyer(token); err != nil {
+				fail(w, req, err)
+				return
+			}
+			if r.buyerExtra(w) {
+				return
+			}
+		}
 		api.ServeHTTP(w, r.Request)
 	}
-	for _, path := range []string{"GET /v1/storefront", "GET /v1/storefront/", "GET /v1/locations", "/v1/me/"} {
+	for _, path := range []string{"GET /v1/storefront", "GET /v1/storefront/", "POST /v1/storefront/auth/{action}", "POST /v1/storefront/return/{link}/{id}", "GET /v1/locations", "/v1/me/"} {
 		m.HandleFunc(path, handle)
 	}
 }
@@ -101,9 +113,9 @@ func (r *request) actor() (storefront.Actor[*request], error) {
 		return a, unauthorized
 	}
 	const query = `SELECT b.commerce_id,b.verified FROM sessions s JOIN buyers b ON b.shop=s.shop AND b.id=s.buyer
- WHERE s.shop=$1 AND s.digest=$2 AND s.expires>now() AND b.shop_id=$3`
+ WHERE s.shop=$1 AND s.digest=$2 AND s.expires>now() AND b.shop_id=$3 AND coalesce(s.storefront_link,'')=$4 AND coalesce(s.storefront_host,'')=$5`
 	hash := digest(token)
-	err := r.DB.QueryRowContext(r.Context(), query, r.shop, hash, r.scope).Scan(&a.UserID, &a.PhoneVerified)
+	err := r.DB.QueryRowContext(r.Context(), query, r.shop, hash, r.scope, r.linkID(), r.buyerHost()).Scan(&a.UserID, &a.PhoneVerified)
 	if err == sql.ErrNoRows {
 		return a, unauthorized
 	}
@@ -114,11 +126,14 @@ func (r *request) actor() (storefront.Actor[*request], error) {
 	a.ShopID = r.scope
 	u, _ := url.Parse(r.Config.PublicURL)
 	a.Host = u.Host
+	if r.buyerGrant != nil {
+		a.Host = r.buyerHost()
+	}
 	a.Within = func(ctx context.Context, fn func(*request) error) error {
 		return r.atomic(func() error {
 			var buyer string
 			var verified bool
-			err := r.tx.QueryRowContext(ctx, query+" FOR UPDATE OF b,s", r.shop, hash, r.scope).Scan(&buyer, &verified)
+			err := r.tx.QueryRowContext(ctx, query+" FOR UPDATE OF b,s", r.shop, hash, r.scope, r.linkID(), r.buyerHost()).Scan(&buyer, &verified)
 			if err == sql.ErrNoRows {
 				return unauthorized
 			}
@@ -159,6 +174,21 @@ func (r *request) methods() ([]string, error) {
 	return methods, rows.Err()
 }
 
+func (r *request) readiness() (v dashboard.Readiness, err error) {
+	v.Methods, err = r.methods()
+	if err != nil {
+		return
+	}
+	db := interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	}(r.DB)
+	if r.tx != nil {
+		db = r.tx
+	}
+	err = db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT FROM products p JOIN product_variants v ON (p.shop_id,p.id)=(v.shop_id,v.product_id) WHERE p.shop_id=$1 AND p.status='published' AND v.status='active' AND ((v.combination_key='default')=(p.variant_mode='simple'))), EXISTS(SELECT FROM shipping_settings WHERE shop_id=$1)`, r.scope).Scan(&v.Products, &v.Shipping)
+	v.Shipping = v.Shipping && len(r.config.Cities) > 0
+	return
+}
 func storeInfo(w http.ResponseWriter, req *http.Request) {
 	r := buyerRequest(req)
 	var name string
@@ -166,17 +196,12 @@ func storeInfo(w http.ResponseWriter, req *http.Request) {
 		fail(w, req, e)
 		return
 	}
-	methods, e := r.methods()
+	ready, e := r.readiness()
 	if e != nil {
 		fail(w, req, e)
 		return
 	}
-	var shipping bool
-	if err := r.DB.QueryRowContext(req.Context(), "SELECT EXISTS (SELECT 1 FROM shipping_settings WHERE shop_id=$1)", r.scope).Scan(&shipping); err != nil {
-		fail(w, req, err)
-		return
-	}
-	send(w, 200, object{"description": "", "seo_title": "", "seo_description": "", "enamad": object{}, "id": r.scope, "name": name, "slug": r.shop, "status": "active", "payment_methods": methods, "purchasing_available": shipping && len(methods) > 0 && len(r.config.Cities) > 0})
+	send(w, 200, object{"description": "", "seo_title": "", "seo_description": "", "enamad": object{}, "id": r.scope, "name": name, "slug": r.shop, "status": "active", "payment_methods": ready.Methods, "purchasing_available": ready.Ready()})
 }
 
 func locations(w http.ResponseWriter, req *http.Request) {

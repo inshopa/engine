@@ -85,26 +85,10 @@ type result struct {
 
 func (g Gateway) custom(ctx context.Context, in operation) (result, error) {
 	var out result
-	data, e := json.Marshal(in)
-	if e != nil {
-		return out, e
+	if err := g.exchange(ctx, in, &out); err != nil {
+		return out, err
 	}
-	req, e := http.NewRequestWithContext(ctx, "POST", g.Endpoint, bytes.NewReader(data))
-	if e != nil {
-		return out, e
-	}
-	t := strconv.FormatInt(time.Now().Unix(), 10)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Engine-Time", t)
-	req.Header.Set("X-Engine-Signature", mac(g.Secret, t+"."+string(data)))
-	client := http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, e := client.Do(req)
-	if e != nil {
-		return out, e
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&out) != nil ||
-		out.OperationID != in.OperationID || out.Amount != in.Amount || out.Reference == "" ||
+	if out.OperationID != in.OperationID || out.Amount != in.Amount || out.Reference == "" ||
 		(in.Reference != "" && out.Reference != in.Reference) || out.URL != "" && !trusted(out.URL) {
 		return result{}, invalid
 	}
@@ -243,6 +227,7 @@ func (g Gateway) call(ctx context.Context, a operation) (result, error) {
 		if start {
 			cart := torobpay.Cart{ID: a.Order, Total: q.Total, Shipping: q.Shipping, ShippingIncluded: q.Shipping > 0}
 			origin, _, _ := strings.Cut(a.Callback, "/return/")
+			origin, _, _ = strings.Cut(origin, "/payments/engine/")
 			for _, x := range q.Items {
 				cart.Items = append(cart.Items, torobpay.Item{ID: x.VariantID, ProductID: x.ProductID, Name: x.Title, Count: x.Quantity, Amount: x.UnitPrice, PageURL: origin + "/products/" + x.ProductID})
 			}
@@ -339,4 +324,29 @@ func (g Gateway) bank(ctx context.Context, a operation, phone string) (result, e
 		out.Outcome = "success"
 	}
 	return out, err
+}
+
+func (g Gateway) exchange(ctx context.Context, in, out any) error {
+	data, e := json.Marshal(in)
+	if e != nil {
+		return e
+	}
+	req, e := http.NewRequestWithContext(ctx, "POST", g.Endpoint, bytes.NewReader(data))
+	if e != nil {
+		return e
+	}
+	t := strconv.FormatInt(time.Now().Unix(), 10)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Engine-Time", t)
+	req.Header.Set("X-Engine-Signature", mac(g.Secret, t+"."+string(data)))
+	client := http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, e := client.Do(req)
+	if e != nil {
+		return e
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(out) != nil {
+		return invalid
+	}
+	return nil
 }

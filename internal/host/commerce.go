@@ -77,9 +77,18 @@ func (r *request) Gateway(ctx context.Context, shop, provider string, amount int
 
 func (r *request) Attempt(ctx context.Context, shop, order, gateway string, amount int64, key string) (string, error) {
 	aid := uuid()
+	origin := r.Config.PublicURL
+	callback := origin + "/return/" + r.shop + "/" + aid
+	if g := r.buyerGrant; g != nil {
+		if g.Host != g.PaymentHost {
+			return "", unauthorized
+		}
+		origin = "https://" + g.Host
+		callback = origin + "/payments/engine/" + g.ID + "/" + aid
+	}
 	e := r.exec(`INSERT INTO payment_attempts(id,shop_id,order_id,gateway_version_id,provider,provider_mode,original_host,expected_amount_irr,idempotency_key,status,bank_order_id,callback_url)
- SELECT $1,shop_id,$3,id,provider,mode,$5,$6,$7,'initiating',CASE WHEN provider IN ('parsian','sadad','pasargad','saman','behpardakht','irankish') THEN nextval('payment_attempt_bank_order_id_seq') END,$8
- FROM gateway_settings WHERE shop_id=$2 AND id=$4 AND enabled`, aid, shop, order, gateway, r.Config.PublicURL, amount, key, r.Config.PublicURL+"/return/"+r.shop+"/"+aid)
+ SELECT $1,shop_id,$3,id,provider,mode,$5,$6,$7,'initiating',CASE WHEN provider IN ('parsian','sadad','pasargad','saman','behpardakht','irankish') THEN nextval('payment_attempt_bank_order_id_seq') END,$8 || CASE WHEN $9 AND provider IN ('torobpay','snapppay') THEN '?provider='||provider ELSE '' END
+ FROM gateway_settings WHERE shop_id=$2 AND id=$4 AND enabled`, aid, shop, order, gateway, origin, amount, key, callback, r.buyerGrant != nil)
 	if e != nil {
 		return "", e
 	}

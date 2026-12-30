@@ -80,8 +80,21 @@ func TestCommerceUpgrade(t *testing.T) {
 			if mode == "clean" && (shops != 1 || variants != 0) || mode != "clean" && (shops != 2 || variants != 2) {
 				t.Fatal(shops, variants)
 			}
+			// Restore a dashboard-only 003 installation and keep its active link unprivileged.
+			exec("ALTER TABLE sessions DROP COLUMN storefront_link, DROP COLUMN storefront_host; ALTER TABLE dashboard_links DROP COLUMN storefront; DELETE FROM host_revisions WHERE version=4")
+			exec("INSERT INTO dashboard_links(id,shop,platform,revision,base,issuer_key,state,expires_at) SELECT 'previous',id,'platform',1,'https://engine.example','fixture','active',now() FROM shops LIMIT 1")
+			if runTx(ctx, tx, "status") == nil {
+				t.Fatal("missing host 004 accepted")
+			}
+			if err := runTx(ctx, tx, "apply"); err != nil {
+				t.Fatal(err)
+			}
+			var dashboardOnly bool
+			if err := tx.QueryRow("SELECT state='active' AND NOT storefront FROM dashboard_links WHERE id='previous'").Scan(&dashboardOnly); err != nil || !dashboardOnly {
+				t.Fatal("link scope changed during upgrade", err)
+			}
 			// Recreate the released 002 boundary inside this disposable transaction.
-			exec("DROP TABLE dashboard_uploads,dashboard_requests,dashboard_links,dashboard_instance; ALTER TABLE audit_log DROP COLUMN dashboard_actor; DELETE FROM host_revisions WHERE version=3")
+			exec("ALTER TABLE sessions DROP COLUMN storefront_link, DROP COLUMN storefront_host; DROP TABLE dashboard_uploads,dashboard_requests,dashboard_links,dashboard_instance; ALTER TABLE audit_log DROP COLUMN dashboard_actor; DELETE FROM host_revisions WHERE version>=3")
 			if runTx(ctx, tx, "status") == nil {
 				t.Fatal("missing host 003 accepted")
 			}
@@ -89,7 +102,7 @@ func TestCommerceUpgrade(t *testing.T) {
 				t.Fatal(e)
 			}
 			exec("SAVEPOINT valid_host")
-			exec("UPDATE host_revisions SET digest='changed' WHERE version=3")
+			exec("UPDATE host_revisions SET digest='changed' WHERE version>=3")
 			if runTx(ctx, tx, "apply") == nil {
 				t.Fatal("modified host history accepted")
 			}

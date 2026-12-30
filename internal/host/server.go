@@ -32,6 +32,9 @@ type Config struct {
 	Storage   Storage
 }
 type Shop struct {
+	BuyerAuth        string
+	BuyerEndpoint    string
+	BuyerSecret      string
 	Key              string
 	StorefrontKey    string
 	IdentityIssuer   string
@@ -49,7 +52,8 @@ type Server struct {
 	storage *objects
 }
 type request struct {
-	grant *dashboard.Claims
+	grant      *dashboard.Claims
+	buyerGrant *dashboard.Claims
 	commercepg.Store
 	scope, commerceBuyer string
 	*Server
@@ -189,6 +193,12 @@ func (r *request) atomic(fn func() error) error {
 	r.tx = tx
 	r.Store = commercepg.New(tx)
 	defer func() { r.tx = nil; r.Store = commercepg.Store{} }()
+	if g := r.buyerGrant; g != nil {
+		var ok bool
+		if tx.QueryRowContext(r.Context(), "SELECT true FROM dashboard_links WHERE id=$1 AND storefront AND state='active' AND revision=$2 FOR SHARE", g.ID, g.Revision).Scan(&ok) != nil || time.Now().Unix() >= g.Expires {
+			return unauthorized
+		}
+	}
 	if g := r.grant; g != nil {
 		var ok bool
 		if tx.QueryRowContext(r.Context(), "SELECT true FROM dashboard_links WHERE id=$1 AND state='active' AND revision=$2 FOR SHARE", g.ID, g.Revision).Scan(&ok) != nil || time.Now().Unix() >= g.Expires {
@@ -238,7 +248,7 @@ func (r *request) route(action string) (any, error) {
 	return nil, sql.ErrNoRows
 }
 func (r *request) requireBuyer() error {
-	if e := r.DB.QueryRowContext(r.Context(), "SELECT buyer FROM engine.sessions WHERE shop=$1 AND digest=$2 AND expires>now()", r.shop, digest(r.Header.Get("X-Session"))).Scan(&r.buyer); e != nil {
+	if e := r.DB.QueryRowContext(r.Context(), "SELECT buyer FROM engine.sessions WHERE shop=$1 AND digest=$2 AND expires>now() AND coalesce(storefront_link,\x27\x27)=$3 AND coalesce(storefront_host,\x27\x27)=$4", r.shop, digest(r.Header.Get("X-Session")), r.linkID(), r.buyerHost()).Scan(&r.buyer); e != nil {
 		return unauthorized
 	}
 	return nil
@@ -246,7 +256,7 @@ func (r *request) requireBuyer() error {
 func (r *request) issue(buyer string) (any, error) {
 	token := id()
 	until := time.Now().UTC().Add(24 * time.Hour)
-	_, e := r.DB.ExecContext(r.Context(), "INSERT INTO engine.sessions VALUES ($1,$2,$3,$4)", r.shop, digest(token), buyer, until)
+	_, e := r.DB.ExecContext(r.Context(), "INSERT INTO engine.sessions (shop,digest,buyer,expires,storefront_link,storefront_host) VALUES ($1,$2,$3,$4,nullif($5,''),nullif($6,''))", r.shop, digest(token), buyer, until, r.linkID(), r.buyerHost())
 	return object{"session": token, "buyer": buyer, "expires": until}, e
 }
 func (s Shop) sms() (*smsir.Client, error) { return smsir.New(s.SMSKey, s.SMSTemplate) }

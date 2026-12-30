@@ -45,6 +45,15 @@ type Binding struct {
 	Revision int64  `json:"revision"`
 }
 type Claims struct {
+	BuyerProvider string `json:"buyerProvider,omitempty"`
+	Builtin       bool   `json:"builtin,omitempty"`
+	Host          string `json:"host,omitempty"`
+	PaymentHost   string `json:"paymentHost,omitempty"`
+	CommerceID    string `json:"commerceId,omitempty"`
+	Instance      string `json:"instance,omitempty"`
+	Session       string `json:"session,omitempty"`
+	Phone         string `json:"phone,omitempty"`
+	BuyerAuth     string `json:"buyerAuth,omitempty"`
 	Binding
 	Kind        string `json:"kind"`
 	Nonce       string `json:"nonce"`
@@ -58,7 +67,22 @@ type Claims struct {
 	Fresh       bool   `json:"fresh,omitempty"`
 	Idempotency string `json:"idempotency,omitempty"`
 }
+type Readiness struct {
+	Products bool     `json:"products"`
+	Shipping bool     `json:"shipping"`
+	Methods  []string `json:"methods"`
+}
+
+func (v Readiness) Ready() bool { return v.Products && v.Shipping && len(v.Methods) > 0 }
+
 type Manifest struct {
+	BuyerProvider  string     `json:"buyerProvider,omitempty"`
+	GoogleCallback string     `json:"googleCallback,omitempty"`
+	Ready          *Readiness `json:"ready,omitempty"`
+	BuyerVersion   string     `json:"buyerVersion,omitempty"`
+	BuyerAuth      string     `json:"buyerAuth,omitempty"`
+	BuyerMedia     bool       `json:"buyerMedia,omitempty"`
+	BuyerReturns   bool       `json:"buyerReturns,omitempty"`
 	Binding
 	Version       string   `json:"version"`
 	Management    string   `json:"managementVersion"`

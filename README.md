@@ -151,6 +151,38 @@ The owner checks the authenticated shop and capabilities, then confirms. Use the
 
 To revoke on the Engine, run `docker compose run --rm engine dashboard revoke --shop "$SHOP_ID"`. This invalidates local grants and pending codes. The panel owner can also revoke independently during an outage. Existing external commerce stays external. Reconnect by pairing the same shop again, including after rotating the platform issuer key or the Engine shop key. A move to another database with different identity requires a separate data transfer.
 
+## Built-in storefront on Inshopa
+
+The source after 0.4.0 adds `storefront-v1`. Run Engine host migration 004 with
+the matching binary. Existing dashboard-only connections keep their scope.
+Choose the built-in storefront in the seller panel and pair from the same
+operator CLI described above. Check that the CLI reports built-in access.
+There is no website proof file for this mode. The server verifies the
+destination against a signed probe. Inshopa hosts the theme, blog, pages and
+editorial assets. Buyer requests pass through Inshopa Next.js to this Engine.
+Keep the Engine and its PostgreSQL and product storage online.
+
+Choose `buyerAuth` inside the selected shop in `engine.json` before pairing.
+
+- `managed` (default) accepts a verified Inshopa identity at exchange. The
+  remaining requests use an Engine session for this link and hostname.
+- `built-in` requires `smsKey` and `smsTemplate`. Enable Google only with
+  credentials and an exact `https://<shop-host>/auth/engine/callback` redirect.
+  A buyer must verify a mobile number before purchasing.
+- `custom` requires a trusted HTTPS `buyerEndpoint` and a separate
+  `buyerSecret` of at least 32 characters. Use the SDK's `createBuyerAuthHandler`
+  in your server and allow exactly the paired callback. The provider must
+  consume each code once. Changing the identity mode requires pairing again.
+
+The [delegated operations](dashboard/storefront.openapi.json) extend the
+[shared storefront](storefront/). A browser never gets the delegation or
+Engine key. For delegated attempts, register the active shop host with each
+gateway and allow `/payments/engine/{link}/{attemptId}` there. Engine owns
+verification and reconciliation. Keep direct gateway receipts such as Bale
+on Engine. Revoking disconnects both the dashboard and built-in commerce.
+Restore the original instance and pair the same shop again. Do not start a
+second managed catalog or change the destination during pending payments.
+
 ## Database upgrades
 
 ### Upgrade an existing Compose installation

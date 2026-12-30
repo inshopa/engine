@@ -46,13 +46,14 @@ func DashboardCLI(ctx context.Context, db *sql.DB, args []string) error {
 		if err != nil || !dashboard.ValidBase(c.Base) || c.ID == "" {
 			return dashboard.ErrInvalid
 		}
+		fmt.Println("Built-in storefront access:", c.Builtin)
 		fmt.Printf("Platform shop %s -> %s (local shop %s). Type yes to confirm: ", c.Platform, c.Base, shop)
 		if !lines.Scan() || lines.Text() != "yes" {
 			return errors.New("not confirmed")
 		}
 		code := dashboard.Random()
-		_, err = db.ExecContext(ctx, `INSERT INTO dashboard_links(id,shop,platform,base,revision,issuer_key,state,verifier,expires_at)
- VALUES($1,$2,$3,$4,$5,$6,'pending',$7,$8)`, c.ID, shop, c.Platform, c.Base, c.Revision, pub, dashboard.Hash([]byte(code)), time.Unix(c.Expires, 0))
+		_, err = db.ExecContext(ctx, `INSERT INTO dashboard_links(id,shop,platform,base,revision,issuer_key,state,verifier,expires_at,storefront)
+ VALUES($1,$2,$3,$4,$5,$6,'pending',$7,$8,$9)`, c.ID, shop, c.Platform, c.Base, c.Revision, pub, dashboard.Hash([]byte(code)), time.Unix(c.Expires, 0), c.Builtin)
 		if err == nil {
 			fmt.Println("One-time code:", code)
 		}
@@ -85,7 +86,7 @@ func (s *Server) exchange(w http.ResponseWriter, req *http.Request) {
 func (r *request) prove(link, kind string, x dashboard.Exchange, site bool) (dashboard.Proof, error) {
 	var p dashboard.Proof
 	var issuer, state, verifier string
-	var valid bool
+	var valid, builtin bool
 	var m dashboard.Manifest
 	ctx := r.Context()
 	tx, e := r.DB.BeginTx(ctx, nil)
@@ -93,7 +94,7 @@ func (r *request) prove(link, kind string, x dashboard.Exchange, site bool) (das
 		return p, e
 	}
 	defer tx.Rollback()
-	e = tx.QueryRowContext(ctx, `SELECT l.id,l.base,l.platform,l.shop,l.revision,l.issuer_key,l.state,coalesce(l.verifier,''),l.expires_at>now() AND l.attempts<5,s.name,s.commerce_id,i.id FROM dashboard_links l JOIN shops s ON s.id=l.shop CROSS JOIN dashboard_instance i WHERE l.id=$1 FOR UPDATE OF l`, link).Scan(&m.ID, &m.Base, &m.Platform, &m.Shop, &m.Revision, &issuer, &state, &verifier, &valid, &m.Name, &m.CommerceID, &m.Instance)
+	e = tx.QueryRowContext(ctx, `SELECT l.id,l.base,l.platform,l.shop,l.revision,l.issuer_key,l.state,coalesce(l.verifier,''),l.expires_at>now() AND l.attempts<5,s.name,s.commerce_id,i.id,l.storefront FROM dashboard_links l JOIN shops s ON s.id=l.shop CROSS JOIN dashboard_instance i WHERE l.id=$1 FOR UPDATE OF l`, link).Scan(&m.ID, &m.Base, &m.Platform, &m.Shop, &m.Revision, &issuer, &state, &verifier, &valid, &m.Name, &m.CommerceID, &m.Instance, &builtin)
 	if e != nil || state == "revoked" || site != (kind == "site") || site && r.shop != m.Shop {
 		return p, unauthorized
 	}
@@ -106,6 +107,22 @@ func (r *request) prove(link, kind string, x dashboard.Exchange, site bool) (das
 		return p, unauthorized
 	}
 	r.shop, r.config = m.Shop, cfg
+	if builtin {
+		if site {
+			return p, unauthorized
+		}
+		m.BuyerVersion = dashboard.BuyerVersion
+		m.BuyerAuth = cfg.buyerMode()
+		m.BuyerProvider = cfg.buyerProvider()
+		m.BuyerMedia = r.storage != nil
+		m.BuyerReturns = true
+		if m.BuyerAuth == "built-in" && cfg.Google.ClientID != "" && cfg.Google.ClientSecret != "" {
+			m.GoogleCallback = cfg.Google.RedirectURI
+		}
+		if m.BuyerAuth == "" && kind != "revoke" {
+			return p, invalid
+		}
+	}
 	switch kind {
 	case "verify":
 		if state != "pending" || !valid {
@@ -118,11 +135,39 @@ func (r *request) prove(link, kind string, x dashboard.Exchange, site bool) (das
 			return p, unauthorized
 		}
 		_, e = tx.ExecContext(ctx, "UPDATE dashboard_links SET state='verified',verifier=NULL WHERE id=$1", link)
-	case "site", "activate":
+	case "site", "probe", "activate":
+		if kind == "probe" {
+			if !builtin || state != "active" && !(state == "verified" && valid) {
+				return p, unauthorized
+			}
+			if m.BuyerAuth == "custom" {
+				var out struct{ State string }
+				provider := Gateway{Endpoint: cfg.BuyerEndpoint, Secret: cfg.BuyerSecret}
+				if c.Host == "" || provider.exchange(ctx, object{"action": "probe", "shop": m.Shop, "state": c.Nonce, "callback": "https://" + c.Host + "/auth/engine/callback"}, &out) != nil || out.State != c.Nonce {
+					return p, invalid
+				}
+			}
+
+			var count int
+			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM products WHERE shop_id=$1 AND status='published'", m.CommerceID).Scan(&count); err != nil {
+				return p, err
+			}
+		}
 		if state != "active" && !(state == "verified" && valid) {
 			return p, unauthorized
 		}
 		if kind == "activate" && state != "active" {
+			// Serialize replacement with checkouts holding a shared binding lock.
+			var busy bool
+			if _, err := tx.ExecContext(ctx, "SELECT id FROM dashboard_links WHERE shop=$1 AND storefront AND state='active' FOR UPDATE", m.Shop); err != nil {
+				return p, err
+			}
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM orders WHERE shop_id=$1 AND status IN ('pending','resolution')) AND EXISTS (SELECT 1 FROM dashboard_links WHERE shop=$2 AND storefront AND state='active')`, m.CommerceID, m.Shop).Scan(&busy); err != nil {
+				return p, err
+			}
+			if busy {
+				return p, conflict
+			}
 			_, e = tx.ExecContext(ctx, "UPDATE dashboard_links SET state='revoked' WHERE shop=$1 AND platform=$2 AND revision<$3 AND state='active'", m.Shop, m.Platform, m.Revision)
 			if e == nil {
 				_, e = tx.ExecContext(ctx, "UPDATE dashboard_links SET state='active' WHERE id=$1", link)
@@ -139,6 +184,15 @@ func (r *request) prove(link, kind string, x dashboard.Exchange, site bool) (das
 	}
 	if e != nil {
 		return p, e
+	}
+	if builtin && kind != "revoke" {
+		r.tx = tx
+		r.scope = m.CommerceID
+		ready, err := r.readiness()
+		if err != nil {
+			return p, err
+		}
+		m.Ready = &ready
 	}
 	key := dashboard.Private(r.dashboardKey("proof"))
 	m.PublicKey = dashboard.Public(key)
@@ -212,7 +266,12 @@ func (r *request) extra(w http.ResponseWriter) bool {
 		if e := r.DB.QueryRowContext(r.Context(), "SELECT (SELECT count(*) FROM products WHERE shop_id=$1 AND status<>'archived'),coalesce(sum(size_bytes),0) FROM media_objects WHERE shop_id=$1", r.scope).Scan(&n, &size); e != nil {
 			fail(w, r.Request, e)
 		} else {
-			send(w, 200, object{"products": n, "storage_bytes": size, "max_products": 500})
+			ready, err := r.readiness()
+			if err != nil {
+				fail(w, r.Request, err)
+				return true
+			}
+			send(w, 200, object{"products": n, "storage_bytes": size, "max_products": 500, "ready": ready})
 		}
 	case "overview":
 		r.overview(w)

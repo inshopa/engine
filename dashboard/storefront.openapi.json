@@ -1,0 +1,636 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Built-in storefront delegation",
+    "version": "storefront-v1",
+    "description": "Server-only additions to the shared buyer API. Each request uses a fresh 30-second Storefront grant signed by the active link issuer. Bind the target, body and optional X-Session-Token to the signed claim. Never send management credentials."
+  },
+  "security": [
+    {
+      "Storefront": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "Storefront": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "Storefront followed by a space and the signed grant"
+      }
+    }
+  },
+  "paths": {
+    "/v1/storefront/media/{id}": {
+      "get": {
+        "operationId": "image",
+        "summary": "Read a published product image for the selected shop",
+        "parameters": [
+          {
+            "name": "X-Shop-ID",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published JPEG"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid session, inactive binding, expired or reused grant"
+          },
+          "404": {
+            "description": "Unavailable resource"
+          }
+        }
+      }
+    },
+    "/v1/storefront/sitemap": {
+      "get": {
+        "operationId": "sitemap",
+        "summary": "List published product IDs with ordered image IDs",
+        "parameters": [
+          {
+            "name": "X-Shop-ID",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON result"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid session, inactive binding, expired or reused grant"
+          },
+          "404": {
+            "description": "Unavailable resource"
+          }
+        }
+      }
+    },
+    "/v1/storefront/return/{link}/{id}": {
+      "post": {
+        "operationId": "return",
+        "summary": "Relay filtered URL-encoded fields and original method. Returns attempt and status",
+        "parameters": [
+          {
+            "name": "X-Shop-ID",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "link",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON result"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid session, inactive binding, expired or reused grant"
+          },
+          "404": {
+            "description": "Unavailable resource"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "GET",
+                      "POST"
+                    ]
+                  },
+                  "form": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "method",
+                  "form"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/storefront/auth/exchange": {
+      "post": {
+        "operationId": "auth/exchange",
+        "summary": "Perform exchange within the paired buyer identity mode",
+        "parameters": [
+          {
+            "name": "X-Shop-ID",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON result"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid session, inactive binding, expired or reused grant"
+          },
+          "404": {
+            "description": "Unavailable resource"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/storefront/auth/otp": {
+      "post": {
+        "operationId": "auth/otp",
+        "summary": "Perform otp within the paired buyer identity mode",
+        "parameters": [
+          {
+            "name": "X-Shop-ID",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON result"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid session, inactive binding, expired or reused grant"
+          },
+          "404": {
+            "description": "Unavailable resource"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "phone": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "phone"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/storefront/auth/verify": {
+      "post": {
+        "operationId": "auth/verify",
+        "summary": "Perform verify within the paired buyer identity mode",
+        "parameters": [
+          {
+            "name": "X-Shop-ID",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON result"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid session, inactive binding, expired or reused grant"
+          },
+          "404": {
+            "description": "Unavailable resource"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "phone": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "phone",
+                  "code"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/storefront/auth/login": {
+      "post": {
+        "operationId": "auth/login",
+        "summary": "Perform login within the paired buyer identity mode",
+        "parameters": [
+          {
+            "name": "X-Shop-ID",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON result"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid session, inactive binding, expired or reused grant"
+          },
+          "404": {
+            "description": "Unavailable resource"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "phone": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "phone",
+                  "password"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/storefront/auth/password": {
+      "post": {
+        "operationId": "auth/password",
+        "summary": "Perform password within the paired buyer identity mode",
+        "parameters": [
+          {
+            "name": "X-Shop-ID",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON result"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid session, inactive binding, expired or reused grant"
+          },
+          "404": {
+            "description": "Unavailable resource"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "password": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "password"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/storefront/auth/logout": {
+      "post": {
+        "operationId": "auth/logout",
+        "summary": "Perform logout within the paired buyer identity mode",
+        "parameters": [
+          {
+            "name": "X-Shop-ID",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON result"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid session, inactive binding, expired or reused grant"
+          },
+          "404": {
+            "description": "Unavailable resource"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/storefront/auth/google": {
+      "post": {
+        "operationId": "auth/google",
+        "summary": "Perform google within the paired buyer identity mode",
+        "parameters": [
+          {
+            "name": "X-Shop-ID",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON result"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid session, inactive binding, expired or reused grant"
+          },
+          "404": {
+            "description": "Unavailable resource"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/storefront/auth/google-return": {
+      "post": {
+        "operationId": "auth/google-return",
+        "summary": "Perform google-return within the paired buyer identity mode",
+        "parameters": [
+          {
+            "name": "X-Shop-ID",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON result"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid session, inactive binding, expired or reused grant"
+          },
+          "404": {
+            "description": "Unavailable resource"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "state",
+                  "code"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/storefront/auth/custom": {
+      "post": {
+        "operationId": "auth/custom",
+        "summary": "Perform custom within the paired buyer identity mode",
+        "parameters": [
+          {
+            "name": "X-Shop-ID",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON result"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid session, inactive binding, expired or reused grant"
+          },
+          "404": {
+            "description": "Unavailable resource"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/storefront/auth/custom-return": {
+      "post": {
+        "operationId": "auth/custom-return",
+        "summary": "Perform custom-return within the paired buyer identity mode",
+        "parameters": [
+          {
+            "name": "X-Shop-ID",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON result"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Invalid session, inactive binding, expired or reused grant"
+          },
+          "404": {
+            "description": "Unavailable resource"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "state",
+                  "code"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

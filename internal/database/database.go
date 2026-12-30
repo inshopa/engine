@@ -94,7 +94,7 @@ func runHistory(ctx context.Context, tx *sql.Tx, mode string, history migrations
 		}
 	} else {
 		var ok bool
-		if e = tx.QueryRowContext(ctx, "SELECT count(*) FILTER(WHERE version=2 AND digest=$1)=1 AND bool_and(version IN (2,3)) FROM host_revisions", digest).Scan(&ok); e != nil {
+		if e = tx.QueryRowContext(ctx, "SELECT count(*) FILTER(WHERE version=2 AND digest=$1)=1 AND bool_and(version IN (2,3,4)) FROM host_revisions", digest).Scan(&ok); e != nil {
 			return e
 		}
 		if !ok {
@@ -129,28 +129,36 @@ func runHistory(ctx context.Context, tx *sql.Tx, mode string, history migrations
 			}
 		}
 	}
-	ddl, err := files.ReadFile("migrations/003_dashboard.sql")
+	for version, name := range []string{"003_dashboard", "004_storefront"} {
+		if err := applyHost(ctx, tx, mode, version+3, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func applyHost(ctx context.Context, tx *sql.Tx, mode string, version int, name string) error {
+	ddl, err := files.ReadFile("migrations/" + name + ".sql")
 	if err != nil {
 		return err
 	}
 	var applied string
 	hash := fmt.Sprintf("%x", sha256.Sum256(ddl))
-	err = tx.QueryRowContext(ctx, "SELECT digest FROM host_revisions WHERE version=3").Scan(&applied)
+	err = tx.QueryRowContext(ctx, "SELECT digest FROM host_revisions WHERE version=$1", version).Scan(&applied)
 	if err == sql.ErrNoRows {
 		if mode == "status" {
-			return fmt.Errorf("pending host 003_dashboard")
+			return fmt.Errorf("pending host %s", name)
 		}
 		if _, err = tx.ExecContext(ctx, string(ddl)); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO host_revisions VALUES(3,$1)", hash)
+		_, err = tx.ExecContext(ctx, "INSERT INTO host_revisions VALUES($2,$1)", hash, version)
 		return err
 	}
 	if err != nil {
 		return err
 	}
 	if applied != hash {
-		return fmt.Errorf("changed host migration 003_dashboard")
+		return fmt.Errorf("changed host migration %s", name)
 	}
 	return nil
 }

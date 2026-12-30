@@ -1,17 +1,31 @@
 package host
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"inshopa.ir/engine/core/orders"
+	"inshopa.ir/engine/dashboard"
 	"inshopa.ir/engine/internal/database"
 	"inshopa.ir/engine/storefront/contracttest"
 )
 
+type identityTransport func(*http.Request) (*http.Response, error)
+
+func (f identityTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
 func TestSharedStorefront(t *testing.T) {
+	t.Run("independent", func(t *testing.T) { exerciseStorefront(t, false) })
+	t.Run("builtin", func(t *testing.T) { exerciseStorefront(t, true) })
+}
+func exerciseStorefront(t *testing.T, builtin bool) {
 	dsn := os.Getenv("ENGINE_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("requires isolated inshopa_engine_test")
@@ -79,6 +93,172 @@ func TestSharedStorefront(t *testing.T) {
 		if rec.Code != tc.status {
 			t.Fatalf("%s: %d", tc.path, rec.Code)
 		}
+	}
+	if builtin {
+		key := dashboard.Private(dashboard.Random())
+		bind := dashboard.Binding{ID: uuid(), Platform: uuid(), Shop: shop, Base: "https://shop.example/engine", Revision: 1}
+		var instance string
+		if err := db.QueryRow("SELECT id FROM dashboard_instance").Scan(&instance); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("INSERT INTO dashboard_links(id,shop,platform,revision,base,issuer_key,state,expires_at,storefront) VALUES($1,$2,$3,1,$4,$5,'verified',now()+interval '10 minutes',true)", bind.ID, shop, bind.Platform, bind.Base, dashboard.Public(key)); err != nil {
+			t.Fatal(err)
+		}
+		host := "shop.example"
+		sign := func(req *http.Request) {
+			raw, _ := io.ReadAll(req.Body)
+			req.Body = io.NopCloser(bytes.NewReader(raw))
+			target := strings.TrimPrefix(req.URL.RequestURI(), "/v1")
+			c := dashboard.Claims{Binding: bind, Method: req.Method, Target: target, Body: dashboard.Hash(raw), Operation: dashboard.BuyerOperation(req.Method, target), Kind: "storefront", Session: dashboard.Hash([]byte(req.Header.Get("X-Session-Token"))), Host: host, PaymentHost: host, Idempotency: req.Header.Get("Idempotency-Key"), CommerceID: sid, Instance: instance, BuyerAuth: server.Config.Shops[shop].buyerMode(), BuyerProvider: server.Config.Shops[shop].buyerProvider()}
+			if c.Operation == "auth/exchange" {
+				c.Actor = uuid()
+				c.Phone = req.Header.Get("Test-Phone")
+			}
+			req.Header.Set("X-Shop-ID", shop)
+			req.Header.Set("Authorization", "Storefront "+dashboard.Sign(key, c, 30*time.Second))
+		}
+		test := func(req *http.Request, status int) *httptest.ResponseRecorder {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != status {
+				t.Fatalf("%s: expected %d got %d %s", req.URL, status, rec.Code, rec.Body.String())
+			}
+			return rec
+		}
+		req := httptest.NewRequest("GET", "/v1/storefront", nil)
+		sign(req)
+		test(req, 401)
+		for _, kind := range []string{"probe", "activate", "activate"} {
+			c := dashboard.Claims{Binding: bind, Kind: kind, Nonce: id(), Host: host}
+			actor := &request{Server: server, Request: req}
+			proof, err := actor.prove(bind.ID, kind, dashboard.Exchange{Token: dashboard.Sign(key, c, time.Minute)}, false)
+			if err != nil || proof.Check(c, proof.Manifest.PublicKey) != nil || !proof.Manifest.SupportsBuyer() {
+				t.Fatal(kind, err)
+			}
+		}
+		for i, phone := range []string{"09121234561", "09121234562"} {
+			req := httptest.NewRequest("POST", "/v1/storefront/auth/exchange", nil)
+			req.Header.Set("Test-Phone", phone)
+			sign(req)
+			out := test(req, 200)
+			var session struct{ Session string }
+			if json.Unmarshal(out.Body.Bytes(), &session) != nil || session.Session == "" {
+				t.Fatal("missing local session")
+			}
+			tokens[i] = session.Session
+			test(req, 401)
+		}
+		req = httptest.NewRequest("GET", "/v1/storefront/session", nil)
+		req.Header.Set("X-Session-Token", tokens[0])
+		sign(req)
+		req.Header.Set("X-Session-Token", tokens[1])
+		test(req, 401)
+		req.Header.Set("X-Session-Token", tokens[0])
+		test(req, 200)
+		test(req, 401)
+		host = "wrong.example"
+		sign(req)
+		test(req, 401)
+		host = "shop.example"
+		req = httptest.NewRequest("GET", "/v1/storefront/sitemap", nil)
+		sign(req)
+		test(req, 200)
+		delegated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sign(r); h.ServeHTTP(w, r) })
+		contracttest.Buyer(t, contracttest.Fixture{Handler: delegated, Shop: sid, Buyer: tokens[0], Other: tokens[1], Province: "a", City: "b"})
+		var saved, attempt string
+		if err := db.QueryRow("SELECT callback_url,id FROM payment_attempts WHERE shop_id=$1", sid).Scan(&saved, &attempt); err != nil || saved != "https://shop.example/payments/engine/"+bind.ID+"/"+attempt {
+			t.Fatal("callback", err, saved)
+		}
+		callback := func(status int) {
+			request := httptest.NewRequest("POST", "/v1/storefront/return/"+bind.ID+"/"+attempt, strings.NewReader(`{"method":"GET","form":"status=success"}`))
+			sign(request)
+			test(request, status)
+		}
+		// A terminal result can be replayed, but not from a different host.
+		server.Config.Shops[shop].Gateways["parsian"] = Gateway{Merchant: "fixture"}
+		if _, err := db.Exec("UPDATE gateway_settings SET fingerprint=$2,provider='parsian' WHERE shop_id=$1", sid, server.Config.Shops[shop].Gateways["parsian"].fingerprint()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("UPDATE payment_attempts SET provider='parsian',provider_mode='parsian',status='failed' WHERE id=$1", attempt); err != nil {
+			t.Fatal(err)
+		}
+		host = "wrong.example"
+		callback(400)
+		host = "shop.example"
+		callback(200)
+		callback(200)
+		logout := httptest.NewRequest("POST", "/v1/storefront/auth/logout", nil)
+		logout.Header.Set("X-Session-Token", tokens[0])
+		sign(logout)
+		test(logout, 200)
+		req = httptest.NewRequest("GET", "/v1/storefront/session", nil)
+		req.Header.Set("X-Session-Token", tokens[0])
+		sign(req)
+		test(req, 401)
+		local := server.Config.Shops[shop]
+		local.BuyerAuth = "built-in"
+		local.SMSKey = "fixture"
+		local.SMSTemplate = 10
+		server.Config.Shops[shop] = local
+		// Seed the delivered challenge directly. No external SMS is sent.
+		phone := "+989123333333"
+		if _, err := db.Exec("INSERT INTO challenges(shop,id,kind,digest,payload,expires) VALUES($1,$2,'sms',$3,'{}',now()+interval '1 minute')", shop, digest(phone), mac(local.Key, phone+"123456")); err != nil {
+			t.Fatal(err)
+		}
+		auth := func(action, body, session string, status int) object {
+			t.Helper()
+			req := httptest.NewRequest("POST", "/v1/storefront/auth/"+action, strings.NewReader(body))
+			if session != "" {
+				req.Header.Set("X-Session-Token", session)
+			}
+			sign(req)
+			rec := test(req, status)
+			result := object{}
+			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		auth("exchange", "{}", "", 401)
+		verify := `{"phone":"09123333333","code":"123456"}`
+		session := auth("verify", verify, "", 200)["session"].(string)
+		auth("verify", verify, "", 401)
+		auth("password", `{"password":"fixture-password"}`, session, 200)
+		auth("login", `{"phone":"09123333333","password":"fixture-password"}`, "", 200)
+		local.BuyerAuth = "custom"
+		local.BuyerEndpoint = "https://provider.example/auth"
+		local.BuyerSecret = dashboard.Random()
+		server.Config.Shops[shop] = local
+		original := http.DefaultTransport
+		defer func() { http.DefaultTransport = original }()
+		http.DefaultTransport = identityTransport(func(req *http.Request) (*http.Response, error) {
+			if req.URL.String() != local.BuyerEndpoint {
+				t.Fatal("unexpected provider")
+			}
+			data, _ := io.ReadAll(req.Body)
+			if !match(req.Header.Get("X-Engine-Signature"), mac(local.BuyerSecret, req.Header.Get("X-Engine-Time")+"."+string(data))) {
+				t.Fatal("provider signature")
+			}
+			var input struct{ Action, Callback string }
+			if json.Unmarshal(data, &input) != nil || input.Callback != "https://shop.example/auth/engine/callback" {
+				t.Fatal("callback")
+			}
+			reply := `{"url":"https://provider.example/login"}`
+			if input.Action == "custom-return" {
+				reply = `{"verified":true,"phone":"09123456788","subject":"fixture"}`
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply))}, nil
+		})
+		state := auth("custom", "{}", "", 200)["state"].(string)
+		result := `{"state":"` + state + `","code":"single-use"}`
+		auth("custom-return", result, "", 200)
+		auth("custom-return", result, "", 401)
+		if _, err := db.Exec("UPDATE dashboard_links SET state='revoked' WHERE id=$1", bind.ID); err != nil {
+			t.Fatal(err)
+		}
+		sign(req)
+		test(req, 401)
+		return
 	}
 	contracttest.Buyer(t, contracttest.Fixture{Handler: h, Headers: map[string]string{"Authorization": "Bearer " + a.StorefrontKey, "X-Shop-ID": shop}, Shop: sid, Buyer: tokens[0], Other: tokens[1], Province: "a", City: "b"})
 }

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lib/pq"
@@ -113,11 +114,11 @@ func (r *request) process(kind, key string) {
 	}
 }
 func (r *request) load(key string) (operation, string, error) {
-	a := operation{Attempt: key, Shop: r.shop, Callback: r.Config.PublicURL + "/return/" + r.shop + "/" + key}
+	a := operation{Attempt: key, Shop: r.shop}
 	var raw, details []byte
 	var status, fingerprint string
-	e := r.DB.QueryRowContext(r.Context(), `SELECT a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),o.total_irr,o.quote_snapshot,a.details,g.fingerprint
- FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &raw, &details, &fingerprint)
+	e := r.DB.QueryRowContext(r.Context(), `SELECT a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),o.total_irr,o.quote_snapshot,a.details,g.fingerprint,a.callback_url
+ FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &raw, &details, &fingerprint, &a.Callback)
 	if e != nil {
 		return a, status, e
 	}
@@ -227,12 +228,20 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 	r := &request{Server: s, Request: req, shop: shop, config: s.Config.Shops[shop]}
 	req.Body = http.MaxBytesReader(w, req.Body, 16384)
 	a, status, e := r.load(key)
-	if e != nil || req.ParseForm() != nil || a.Provider == "bale" || a.Provider == "saman" {
+	expected := r.Config.PublicURL + "/return/" + shop + "/" + key
+	actor, _ := req.Context().Value(actorKey{}).(*request)
+	if actor != nil && actor.buyerGrant != nil {
+		expected = "https://" + actor.buyerHost() + "/payments/engine/" + actor.linkID() + "/" + key
+		if a.Provider == "snapppay" || a.Provider == "torobpay" {
+			expected += "?provider=" + a.Provider
+		}
+	}
+	if e != nil || (actor != nil || strings.Contains(a.Callback, "/payments/engine/")) && a.Callback != expected || req.ParseForm() != nil || a.Provider == "bale" || a.Provider == "saman" {
 		respond(w, nil, invalid)
 		return
 	}
 	if status == "verified" || status == "failed" {
-		respond(w, object{"status": status}, nil)
+		respond(w, object{"status": status, "attempt": key}, nil)
 		return
 	}
 	if (a.Provider == "digipay" || a.Provider == "behpardakht" || a.Provider == "snapppay") && req.Method != "POST" {
@@ -264,7 +273,12 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 	if e == nil {
 		r.process("payment", key)
 	}
-	respond(w, object{"attempt": key}, e)
+	if e == nil {
+		if result, current, err := r.load(key); err == nil && result.Order == a.Order {
+			status = current
+		}
+	}
+	respond(w, object{"attempt": key, "status": status}, e)
 }
 
 func (s *Server) bale(w http.ResponseWriter, req *http.Request) {
