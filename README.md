@@ -26,8 +26,8 @@ Keep the credentials outside source control. Use file mode 0600 and set
 `ENGINE_UID` and `ENGINE_GID` to the file owner's numeric IDs. The installer
 performs these steps on Linux. Keep both generated secrets across restarts.
 
-The local 0.2.0 installer targets both the migration and API services to
-`git.inshopa.ir/inshopa/engine:0.2.0`. Set `INSHOPA_ENGINE_IMAGE` to
+The 0.3.0 installer targets both the migration and API services to
+`git.inshopa.ir/inshopa/engine:0.3.0`. Set `INSHOPA_ENGINE_IMAGE` to
 override this reference for both services.
 A fresh installation runs `engine migrate` before `serve`. The two persistent
 volumes contain the database and media. The local object network is private.
@@ -68,7 +68,7 @@ Use `worker` for a separate process with the same configuration.
 
 ## Seller management
 
-This checkout targets Engine 0.2.0 and `@inshopa/api-client` 0.5.0.
+This checkout targets Engine 0.3.0 and `@inshopa/api-client` 0.6.0.
 Verify the release before using the public installer. The management API uses
 `/v1/shops/{shopId}` and the selected shop's Bearer key. Keep the key and
 upload tokens in server code. A conflicting `X-Shop-ID` is rejected.
