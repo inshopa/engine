@@ -15,3 +15,19 @@ preserve both files across restarts.
 
 See the [shop configuration guide](https://git.inshopa.ir/inshopa/engine/src/branch/main/README.md#user-content-configure-a-shop)
 for shipping, sign-in and payment provider settings.
+
+## Upgrade
+
+From the existing Compose directory, run `npx create-inshopa upgrade` with
+installer 0.3.1 or newer. Older installers create a directory named `upgrade`.
+Use `npm view create-inshopa@latest version` to check before running
+`npx create-inshopa@latest upgrade`.
+
+Installer 0.3.1 targets Engine 0.3.0. Keep PostgreSQL and storage running.
+The CLI pulls the official image and sets `INSHOPA_ENGINE_IMAGE` in the
+project's `.env`. It briefly stops all shops on this instance, runs migrations,
+starts Engine and checks health. Store settings, keys and volumes stay in
+place. On migration failure the API stays stopped. Check
+`docker compose logs --tail 50 migrate engine`, fix the cause and retry.
+For custom deployments and separate workers, follow the
+[manual upgrade guide](https://git.inshopa.ir/inshopa/engine/src/branch/main/README.md#user-content-database-upgrades).

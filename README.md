@@ -26,7 +26,7 @@ Keep the credentials outside source control. Use file mode 0600 and set
 `ENGINE_UID` and `ENGINE_GID` to the file owner's numeric IDs. The installer
 performs these steps on Linux. Keep both generated secrets across restarts.
 
-The 0.3.0 installer targets both the migration and API services to
+The 0.3.1 installer points both the migration and API services at
 `git.inshopa.ir/inshopa/engine:0.3.0`. Set `INSHOPA_ENGINE_IMAGE` to
 override this reference for both services.
 A fresh installation runs `engine migrate` before `serve`. The two persistent
@@ -134,6 +134,37 @@ The owner checks the authenticated shop and capabilities, then confirms. Use the
 To revoke on the Engine, run `docker compose run --rm engine dashboard revoke --shop "$SHOP_ID"`. This invalidates local grants and pending codes. The panel owner can also revoke independently during an outage. Existing external commerce stays external. Reconnect by pairing the same shop again, including after rotating the platform issuer key or the Engine shop key. A move to another database with different identity requires a separate data transfer.
 
 ## Database upgrades
+
+### Upgrade an existing Compose installation
+
+Use the official Compose project with its local PostgreSQL, storage and
+embedded worker. In the existing store directory, run `npx create-inshopa upgrade`
+with installer 0.3.1 or later. Older installers interpret `upgrade` as a
+directory name. Check that the npm version is at least 0.3.1 before using
+the latest release.
+
+```sh
+npm view create-inshopa@latest version
+npx create-inshopa@latest upgrade
+```
+
+Installer 0.3.1 targets Engine 0.3.0. Leave PostgreSQL and storage running.
+Unset shell overrides for `INSHOPA_ENGINE_IMAGE` and `COMPOSE_ENV_FILES`.
+Allow a short interruption for all shops on this instance. The CLI pulls
+the version pinned in its bundled template, persists the image for both
+services in the project's `.env`, stops the API and embedded worker, runs
+the migration, starts the API and checks the local `/health` endpoint.
+It preserves the generated configuration, credentials and volumes. A
+healthy installation already at the target version stays online.
+
+A failed pull leaves the current service and pin intact. A failed migration
+leaves the API stopped. Inspect `docker compose logs --tail 50 migrate engine`,
+resolve the cause and retry the upgrade. A failed health check can occur
+after commit. Do not downgrade the image to undo schema changes.
+Upgrade the SDK separately. Use the manual procedure below for custom
+images, separate workers or direct binary deployments.
+
+### Manual migration
 
 The shared SQL source is [commercepg/migrations](commercepg/migrations).
 Append numbered SQL there and regenerate the adapter with sqlc 1.31.1.

@@ -1,7 +1,7 @@
 {
   "name": "create-inshopa",
-  "version": "0.3.0",
-  "description": "Set up a standalone Inshopa Engine store with Docker Compose, PostgreSQL and object storage.",
+  "version": "0.3.1",
+  "description": "Create or upgrade a standalone Inshopa Engine store with Docker Compose, PostgreSQL and object storage.",
   "homepage": "https://inshopa.ir/engine",
   "repository": {
     "type": "git",
@@ -21,6 +21,7 @@
   },
   "files": [
     "index.mjs",
+    "upgrade.mjs",
     "compose.yaml",
     "engine.example.json",
     "filer.toml"
