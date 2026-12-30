@@ -211,14 +211,6 @@ func (r *request) pay(key string) bool {
 	}
 	return false
 }
-func (r *request) paymentInfo(order, attempt string) (any, error) {
-	var raw []byte
-	err := r.DB.QueryRowContext(r.Context(), `SELECT jsonb_build_object('order',o.id,'attempt',a.id,'status',a.status,'order_status',o.status,
- 'url',case when o.status='pending' and a.status='pending' and o.expires_at>now() then a.details->'url' end,'form',a.details->'form')
- FROM engine.payment_attempts a JOIN engine.orders o ON (o.shop_id,o.id)=(a.shop_id,a.order_id)
- WHERE a.shop_id=shop_uuid($1) AND a.id=$2 AND a.order_id=$3 AND o.buyer_user_id=$4`, r.shop, attempt, order, r.commerceBuyer).Scan(&raw)
-	return json.RawMessage(raw), err
-}
 func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 	shop, key := req.PathValue("shop"), req.PathValue("id")
 	if _, ok := s.Config.Shops[shop]; !ok {

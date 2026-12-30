@@ -576,3 +576,7 @@ func (s Store) ListVariantOptionValues(ctx context.Context, in catalog.ListVaria
 	}
 	return out, nil
 }
+
+func (s Store) Values(ctx context.Context, shop, cart string) (map[string][]catalog.VariantOptionValue, error) {
+	return catalog.Values(ctx, s, shop, "", cart)
+}

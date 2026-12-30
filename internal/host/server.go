@@ -33,6 +33,7 @@ type Config struct {
 }
 type Shop struct {
 	Key              string
+	StorefrontKey    string
 	IdentityIssuer   string
 	Shipping         orders.ReadShippingRecord
 	Cities           map[string][]string
@@ -89,6 +90,12 @@ func New(db *sql.DB, c Config) (*Server, error) {
 			return nil, fmt.Errorf("each shop requires a unique key of at least 32 bytes")
 		}
 		seen[shop.Key] = true
+		if k := shop.StorefrontKey; k != "" {
+			if len(k) < 32 || seen[k] {
+				return nil, fmt.Errorf("each storefront key must be distinct and at least 32 bytes")
+			}
+			seen[k] = true
+		}
 		for k, g := range shop.Gateways {
 			if !identifier.MatchString(k) || !g.valid(k) {
 				return nil, fmt.Errorf("gateway settings for %s", k)
@@ -109,6 +116,7 @@ func New(db *sql.DB, c Config) (*Server, error) {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.management(mux)
+	s.storefront(mux)
 	mux.HandleFunc("POST /v1/dashboard/{link}/{kind}", s.exchange)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		if s.DB.PingContext(r.Context()) != nil {
@@ -221,15 +229,11 @@ func (r *request) route(action string) (any, error) {
 		return object{"id": r.shop}, nil
 	case "login", "otp", "verify", "google", "google-return", "identity", "logout", "password", "session":
 		return r.auth(action)
-	case "products", "upload", "media":
+	case "upload", "media":
 		return r.catalog(action)
 	case "refund", "refund-confirm", "refund-status", "payment-review", "zibal-recover":
 		return r.admin(action)
-	case "cart", "quote", "checkout", "orders", "cancel", "request-refund":
-		if e := r.requireBuyer(); e != nil {
-			return nil, e
-		}
-		return r.commerce(action)
+
 	}
 	return nil, sql.ErrNoRows
 }

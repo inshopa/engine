@@ -213,7 +213,7 @@ type reader struct {
 }
 
 func (x reader) List(ctx context.Context, a orders.Scope, limit, offset int) ([]orders.Summary, error) {
-	rows, e := x.db.QueryContext(ctx, `SELECT o.id,o.shop_id,s.name,o.status,o.fulfillment_status,o.shipment_hold,o.total_irr,o.created_at,o.expires_at FROM orders o JOIN shops s ON s.commerce_id=o.shop_id WHERE o.shop_id=$1 ORDER BY o.created_at DESC LIMIT $2 OFFSET $3`, a.Shop, limit, offset)
+	rows, e := x.db.QueryContext(ctx, `SELECT o.id,o.shop_id,s.name,o.status,o.fulfillment_status,o.shipment_hold,o.total_irr,o.created_at,o.expires_at FROM orders o JOIN shops s ON s.commerce_id=o.shop_id WHERE o.shop_id=$1 AND ($4='' OR o.buyer_user_id::text=$4) ORDER BY o.created_at DESC,o.id DESC LIMIT $2 OFFSET $3`, a.Shop, limit, offset, a.Buyer)
 	if e != nil {
 		return nil, e
 	}
@@ -230,7 +230,7 @@ func (x reader) List(ctx context.Context, a orders.Scope, limit, offset int) ([]
 }
 func (x reader) Order(ctx context.Context, a orders.Scope, id string) (orders.Details, error) {
 	var d orders.Details
-	e := x.db.QueryRowContext(ctx, `SELECT o.id,o.shop_id,s.name,o.status,o.fulfillment_status,o.shipment_hold,o.total_irr,o.created_at,o.expires_at,o.shipping_irr,o.tracking,o.buyer_snapshot,o.quote_snapshot,o.accepted_payment_attempt_id FROM orders o JOIN shops s ON s.commerce_id=o.shop_id WHERE o.shop_id=$1 AND o.id=$2`, a.Shop, id).Scan(&d.ID, &d.ShopID, &d.ShopName, &d.Status, &d.Fulfillment, &d.Hold, &d.Total, &d.Created, &d.Expires, &d.Shipping, &d.Tracking, &d.Buyer, &d.Snapshot, &d.Accepted)
+	e := x.db.QueryRowContext(ctx, `SELECT o.id,o.shop_id,s.name,o.status,o.fulfillment_status,o.shipment_hold,o.total_irr,o.created_at,o.expires_at,o.shipping_irr,o.tracking,o.buyer_snapshot,o.quote_snapshot,o.accepted_payment_attempt_id FROM orders o JOIN shops s ON s.commerce_id=o.shop_id WHERE o.shop_id=$1 AND o.id=$2 AND ($3='' OR o.buyer_user_id::text=$3)`, a.Shop, id, a.Buyer).Scan(&d.ID, &d.ShopID, &d.ShopName, &d.Status, &d.Fulfillment, &d.Hold, &d.Total, &d.Created, &d.Expires, &d.Shipping, &d.Tracking, &d.Buyer, &d.Snapshot, &d.Accepted)
 	return d, e
 }
 func (r *request) sellerOrders() (any, error) {

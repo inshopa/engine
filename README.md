@@ -62,13 +62,31 @@ Use `worker` for a separate process with the same configuration.
   It can manage products, issue buyer sessions and record manual refunds.
   Keep Engine calls on the server. Check shop staff permissions before
   calling management functions. Never forward arbitrary browser JSON or paths.
-- Buyer calls use JSON POSTs at `/v1/{action}` with the shop's Bearer key
-  and `X-Session` where required. The server SDK keeps these calls separate
-  from [seller operations](management/openapi.json).
+
+## Buyer storefront (unreleased source)
+
+Use the [storefront API](storefront/openapi.json) for catalog, cart, shipping,
+checkout, payment attempts, orders, cancellation and refund requests. The
+published 0.3.0 image and SDK 0.6.0 predate this change. Build matching
+sources before using these instructions. No database migration is needed.
+
+1. In the private `engine.json`, set `shops.<local-id>.storefrontKey` to an
+   independently generated secret of at least 32 random bytes encoded as
+   base64url. Restart the matching server. Omitting it disables storefront
+   access for that shop. Never reuse `key` or send either key to a browser.
+2. On the site server set `X-Shop-ID` to the configured local ID and
+   `Authorization: Bearer <storefrontKey>`. Supply the buyer's local session in
+   `X-Session-Token` for signed-in calls. Keep sign-in and logout on the
+   trusted backend. Use one client per request.
+3. Read the commerce UUID from `GET /v1/storefront`. Use that UUID in
+   `/v1/me/carts/{shopId}`. Change one variant with
+   `PUT /v1/me/carts/{shopId}/items/{variantId}` and `{"quantity":2}`.
+   Use DELETE on that item to remove it. Only DELETE on the cart clears
+   the whole cart. Reuse an Idempotency-Key only for the same purchase.
 
 ## Seller management
 
-This checkout targets Engine 0.3.0 and `@inshopa/api-client` 0.6.0.
+Engine 0.3.0 and `@inshopa/api-client` 0.6.0 support dashboard pairing.
 Verify the release before using the public installer. The management API uses
 `/v1/shops/{shopId}` and the selected shop's Bearer key. Keep the key and
 upload tokens in server code. A conflicting `X-Shop-ID` is rejected.
@@ -90,8 +108,8 @@ await admin.updateProduct(product.id, {
 const detail = await admin.getProduct(product.id);
 ```
 
-Use `store.products()` for the public listing. Seller reads include drafts.
-Use `buyer.requestRefund` to open a request. Seller approval records a decision.
+Use `storefront.listProducts()` from the matching Storefront SDK for the public listing. Seller reads include drafts.
+Use `storefront.createRefundRequest` to open a request. Seller approval records a decision.
 Use `record_return` only for an externally completed transfer. Do not record
 the same payment twice via `store.refund`. Both paths count against the charge.
 Shipping defaults are imported once. The operator provisions gateway secrets.
@@ -103,7 +121,7 @@ credentials under `previousGateways[provider]` while earlier attempts are open.
 This source adds a pairing protocol for a customer-hosted storefront and Engine. It requires a matching dashboard release and SDK with `verifyDashboard`. Engine 0.2.0 and SDK 0.5.0 predate this protocol. Unpaired shops make no dashboard calls. The operator keeps the database, object store, buyer sessions, API keys, gateway secrets and worker. Authorized management requests and responses including images pass through Inshopa's web server.
 
 1. Upgrade the migration and API services to the same compatible image. Run the normal Engine migration before the new server starts. Host migration 003 adds pairing, request receipts, upload ownership and audit attribution. Shared commerce history stays unchanged.
-2. Serve Engine behind a public HTTPS origin on port 443. A fixed path prefix is allowed if the proxy strips it before forwarding `/v1`. Serve the verification route below on the shop's verified storefront hostname. The SDK uses the same server-side instance as checkout. An internal Engine origin can differ from its public proxy base.
+2. Serve Engine behind a public HTTPS origin on port 443. A fixed path prefix is allowed if the proxy strips it before forwarding `/v1`. Serve the verification route below on the shop's verified storefront hostname. Use the same Engine shop as checkout with its separate management credential. An internal Engine origin can differ from its public proxy base.
 3. In the corresponding empty Inshopa shop, select an external storefront. Under **تنظیمات ← سایت اختصاصی**, enter the public Engine base without `/v1` and start pairing. A team member with API-key permission can initiate the request. The owner verifies the code and approves the destination.
 4. Obtain the platform Ed25519 **public** key from the trusted platform operator (32 bytes, unpadded base64url). Export it as `INSHOPA_DASHBOARD_PUBLIC_KEY` in the operator shell. Use the local ID from the first command. Check the displayed platform shop, endpoint and local shop before typing `yes`. Pass the one-time code to the owner privately. Never put the code or challenge on the command line. The challenge expires in ten minutes, with at most five failed verification attempts.
 

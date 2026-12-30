@@ -7,11 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"inshopa.ir/engine/commercepg"
-	"inshopa.ir/engine/core/catalog"
+
 	"io"
 	"net/http"
-	"strings"
 )
 
 type Storage struct{ Endpoint, Bucket, Region, AccessKey, SecretKey string }
@@ -34,42 +32,6 @@ func InitBucket(ctx context.Context, c Storage) error {
 
 func (r *request) catalog(action string) (any, error) {
 	ctx := r.Context()
-	if action == "products" {
-		var shop string
-		if e := r.DB.QueryRowContext(ctx, "SELECT commerce_id FROM shops WHERE id=$1", r.shop).Scan(&shop); e != nil {
-			return nil, e
-		}
-		store := commercepg.New(r.DB)
-		items, _, e := catalog.Public(ctx, store, catalog.ListPublicProductsInput{ShopID: shop, PageLimit: 2147483647})
-		if e != nil {
-			return nil, e
-		}
-		out := make([]object, 0, len(items))
-		for _, item := range items {
-			variants, e := catalog.Variants(ctx, store, shop, item.ID, true)
-			if e != nil {
-				return nil, e
-			}
-			images, e := r.images(ctx, shop, item.ID)
-			if e != nil {
-				return nil, e
-			}
-			media := make([]string, 0, len(images))
-			for _, im := range images {
-				media = append(media, r.Config.PublicURL+im.URL)
-			}
-			values := make([]object, 0, len(variants))
-			for _, v := range variants {
-				labels := []string{}
-				for _, opt := range v.OptionValues {
-					labels = append(labels, opt.ValueLabel)
-				}
-				values = append(values, object{"id": v.ID, "price": v.PriceIRR, "available": v.StockAvailable, "title": strings.Join(labels, " / ")})
-			}
-			out = append(out, object{"id": item.ID, "title": item.Title, "price": item.DisplayPriceIRR, "priceVaries": item.PriceVaries, "media": media, "variants": values})
-		}
-		return out, nil
-	}
 	var in struct{ Key, Data string }
 	if r.storage == nil || r.read(&in) != nil {
 		return nil, invalid

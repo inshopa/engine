@@ -112,13 +112,13 @@ type ProductImage struct {
 	SizeBytes int64  `json:"size_bytes"`
 }
 
-func coverImage(v catalog.Cover) *ProductImage {
+func CoverImage(v catalog.Cover) *ProductImage {
 	if v.ID == "" {
 		return nil
 	}
 	return &ProductImage{ID: v.ID, AltText: v.Alt, URL: "/v1/media/" + v.ID, Position: int(v.Position), Width: int(v.Width), Height: int(v.Height), SizeBytes: v.Bytes}
 }
-func catalogPage(r *http.Request) (int, int) {
+func CatalogPage(r *http.Request) (int, int) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 	if limit < 1 || limit > 100 {
@@ -443,7 +443,7 @@ func (s Catalog[P, T]) convertToSimple(w http.ResponseWriter, r *http.Request) {
 	s.JSON(w, 200, map[string]any{"product": v.Product, "default_variant": v.Variant})
 }
 func (s Catalog[P, T]) writeOwnerProducts(w http.ResponseWriter, r *http.Request, shopID string, statuses []string) {
-	limit, offset := catalogPage(r)
+	limit, offset := CatalogPage(r)
 	featured := false
 	if raw := r.URL.Query().Get("featured"); raw != "" {
 		var err error
@@ -461,7 +461,7 @@ func (s Catalog[P, T]) writeOwnerProducts(w http.ResponseWriter, r *http.Request
 	}
 	out := make([]sellerListProduct, 0, len(rows))
 	for _, v := range rows {
-		out = append(out, sellerListProduct{Product: v.Product, PreviewPriceIRR: v.PreviewPriceIRR, PreviewPriceVaries: v.PreviewPriceVaries, DisplayPriceIRR: v.DisplayPriceIRR, PriceVaries: v.PriceVaries, StockAvailable: v.StockAvailable, StockHeld: v.StockHeld, Cover: coverImage(v.Cover)})
+		out = append(out, sellerListProduct{Product: v.Product, PreviewPriceIRR: v.PreviewPriceIRR, PreviewPriceVaries: v.PreviewPriceVaries, DisplayPriceIRR: v.DisplayPriceIRR, PriceVaries: v.PriceVaries, StockAvailable: v.StockAvailable, StockHeld: v.StockHeld, Cover: CoverImage(v.Cover)})
 	}
 	s.JSON(w, 200, map[string]any{"products": out, "limit": limit, "offset": offset})
 }

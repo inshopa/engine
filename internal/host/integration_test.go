@@ -64,7 +64,7 @@ func testCheckout(t *testing.T, delegated bool) {
 	}))
 	defer endpoint.Close()
 	cfg := Config{PublicURL: "http://localhost:8080", Shops: map[string]Shop{shop: {
-		Key: key, IdentityIssuer: "example", Shipping: orders.ReadShippingRecord{OriginProvince: "a", OriginCity: "b", LocalFeeIrr: 100},
+		Key: key, StorefrontKey: id() + id(), IdentityIssuer: "example", Shipping: orders.ReadShippingRecord{OriginProvince: "a", OriginCity: "b", LocalFeeIrr: 100},
 		Cities: map[string][]string{"a": {"b"}}, Gateways: map[string]Gateway{"custom": {Secret: secret, Endpoint: endpoint.URL, Inquiry: true, Refund: true}, "saman": {Sandbox: true}},
 	}}}
 	storage := os.Getenv("ENGINE_TEST_S3")
@@ -81,6 +81,28 @@ func testCheckout(t *testing.T, delegated bool) {
 	s, e := New(db, cfg)
 	if e != nil {
 		t.Fatal(e)
+	}
+	cart := "/v1/me/carts/" + shop
+	visit := func(method, path, sess, idem string, body object) (int, object) {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+cfg.Shops[shop].StorefrontKey)
+		req.Header.Set("X-Shop-ID", shop)
+		req.Header.Set("X-Session-Token", sess)
+		req.Header.Set("Idempotency-Key", idem)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		var got object
+		json.Unmarshal(rec.Body.Bytes(), &got)
+		return rec.Code, got
+	}
+	quote := func(sess string, dest object) string {
+		t.Helper()
+		code, res := visit("POST", cart+"/shipping-quotes", sess, "", dest)
+		if code != 201 {
+			t.Fatal(code, res)
+		}
+		return res["quote"].(object)["id"].(string)
 	}
 	call := func(action, sess string, body object) (int, object) {
 		raw, _ := json.Marshal(body)
@@ -149,7 +171,7 @@ func testCheckout(t *testing.T, delegated bool) {
 	}
 	unverified := ok("identity", "", object{"identity": claims{Issuer: "example", Subject: id()}})
 	session := unverified["session"].(string)
-	if status, _ := call("checkout", session, object{"provider": "custom", "key": "no-phone", "quote": "q"}); status != 401 {
+	if status, _ := visit("POST", cart+"/checkout", session, "no-phone", object{"payment_method": "custom", "quote_id": "q"}); status != 403 {
 		t.Fatal("unverified checkout", status)
 	}
 	linked := otp(session)
@@ -172,18 +194,20 @@ func testCheckout(t *testing.T, delegated bool) {
 	for i := range 2 {
 		session := ok("identity", "", object{"identity": claims{"example", id(), fmt.Sprintf("+98912123456%d", i), true}})["session"].(string)
 		sessions = append(sessions, session)
-		ok("cart", session, object{"items": object{variant: 1}})
-		quotes = append(quotes, ok("quote", session, dest)["id"].(string))
+		if code, v := visit("PUT", cart+"/items/"+variant, session, "", object{"quantity": 1}); code != 200 {
+			t.Fatal(code, v)
+		}
+		quotes = append(quotes, quote(session, dest))
 	}
 	put(11000)
 	checkout := func(i int) (int, object) {
-		return call("checkout", sessions[i], object{"quote": quotes[i], "provider": "custom", "key": "purchase"})
+		return visit("POST", cart+"/checkout", sessions[i], "purchase", object{"quote_id": quotes[i], "payment_method": "custom"})
 	}
 	if code, _ := checkout(0); code != 409 {
 		t.Fatalf("stale quote %d", code)
 	}
 	for i := range 2 {
-		quotes[i] = ok("quote", sessions[i], dest)["id"].(string)
+		quotes[i] = quote(sessions[i], dest)
 	}
 	type answer struct {
 		i, code int
@@ -194,17 +218,17 @@ func testCheckout(t *testing.T, delegated bool) {
 		go func() { code, v := checkout(i); ch <- answer{i, code, v} }()
 	}
 	win, lose := <-ch, <-ch
-	if win.code != 200 {
+	if win.code != 202 {
 		win, lose = lose, win
 	}
-	if win.code != 200 || lose.code != 409 {
+	if win.code != 202 || lose.code != 409 {
 		t.Fatalf("concurrent checkout %v %v", win, lose)
 	}
-	if win.v["status"] != "unknown" || starts.Load() != 1 {
+	if win.v["payment_status"] != "unknown" || starts.Load() != 1 {
 		t.Fatal("initiation should be ambiguous", win.v)
 	}
-	aid := win.v["attempt"].(string)
-	if code, v := checkout(win.i); code != 200 || v["attempt"] != aid || starts.Load() != 1 {
+	aid := win.v["attempt_id"].(string)
+	if code, v := checkout(win.i); code != 202 || v["attempt_id"] != aid || starts.Load() != 1 {
 		t.Fatal("checkout replay")
 	}
 	// Recreate host using the same durable state, without a central login service.
@@ -266,7 +290,7 @@ func testCheckout(t *testing.T, delegated bool) {
 		}
 		return got
 	}
-	orderPath := "/orders/" + win.v["order"].(string)
+	orderPath := "/orders/" + win.v["order_id"].(string)
 	detail := seller("GET", orderPath, nil, 200)
 	if delegated && (len(detail["buyer"].(object)) != 0 || len(detail["snapshot"].(object)) != 0) {
 		t.Fatal("tracker received delivery details")
@@ -287,13 +311,19 @@ func testCheckout(t *testing.T, delegated bool) {
 		}
 	}
 	seller("PATCH", "/payment-methods/saman", object{"enabled": true}, 200)
-	body := object{"order": win.v["order"], "key": "customer-1", "refund": object{"requested_amount_irr": 100, "reason": "damaged"}}
-	if code, _ := call("request-refund", sessions[lose.i], body); code == 200 {
-		t.Fatal("other buyer request allowed")
+	refund := func(i int) (int, object) {
+		return visit("POST", "/v1/me"+orderPath+"/refund-requests", sessions[i], "customer-1", object{"requested_amount_irr": 100, "reason": "damaged"})
 	}
-	rid := ok("request-refund", sessions[win.i], body)["id"].(string)
-	if ok("request-refund", sessions[win.i], body)["replayed"] != true {
-		t.Fatal("refund replay")
+	if code, _ := refund(lose.i); code != 404 {
+		t.Fatal("other buyer request", code)
+	}
+	code, v := refund(win.i)
+	if code != 201 {
+		t.Fatal(code, v)
+	}
+	rid := v["id"].(string)
+	if code, v := refund(win.i); code != 200 || v["id"] != rid {
+		t.Fatal("refund replay", code, v)
 	}
 	seller("PATCH", "/refund-requests/"+rid, object{"action": "approve", "approved_amount_irr": 100, "response": "approved"}, 200)
 	record := object{"action": "record_return", "returned_amount_irr": 100, "external_namespace": "manual", "external_reference": "return-id", "response": "returned"}
@@ -316,9 +346,12 @@ func testCheckout(t *testing.T, delegated bool) {
 	// Expiry releases once. A late successful charge with no remaining stock
 	// must not mark the original order as paid.
 	put(11000)
-	expiredQuote := ok("quote", sessions[lose.i], dest)["id"]
-	lateResult := ok("checkout", sessions[lose.i], object{"quote": expiredQuote, "provider": "saman", "key": "late"})
-	lateOrder := lateResult["order"].(string)
+	expiredQuote := quote(sessions[lose.i], dest)
+	code, lateResult := visit("POST", cart+"/checkout", sessions[lose.i], "late-order", object{"quote_id": expiredQuote, "payment_method": "saman"})
+	if code != 200 {
+		t.Fatal(code, lateResult)
+	}
+	lateOrder := lateResult["order_id"].(string)
 	if _, e := db.Exec("UPDATE engine.orders SET expires_at=now()-interval '1 second' WHERE shop_id=$1 AND id=$2", shop, lateOrder); e != nil {
 		t.Fatal(e)
 	}
@@ -327,9 +360,9 @@ func testCheckout(t *testing.T, delegated bool) {
 	if _, e := db.Exec("UPDATE product_variants SET stock_available=0 WHERE shop_id=$1 AND id=$2", shop, variant); e != nil {
 		t.Fatal(e)
 	}
-	ok("payment-review", "", object{"attempt": lateResult["attempt"], "outcome": "success"})
+	ok("payment-review", "", object{"attempt": lateResult["attempt_id"], "outcome": "success"})
 	var disposition string
-	if e := db.QueryRow("SELECT disposition FROM verified_charges WHERE shop_id=$1 AND attempt_id=$2", shop, lateResult["attempt"]).Scan(&disposition); e != nil || disposition != "stock_unavailable" {
+	if e := db.QueryRow("SELECT disposition FROM verified_charges WHERE shop_id=$1 AND attempt_id=$2", shop, lateResult["attempt_id"]).Scan(&disposition); e != nil || disposition != "stock_unavailable" {
 		t.Fatal("late disposition", disposition, e)
 	}
 	ok("logout", sessions[win.i], object{})
