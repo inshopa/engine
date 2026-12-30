@@ -55,6 +55,18 @@ if (stage === "ps") console.log("postgres db\\nstorage files\\nengine " + proces
   };
 }
 
+test("new projects get separate random management and storefront credentials", (t) => {
+  const keys = new Set();
+  for (const p of [project(t), project(t)]) {
+    const { key, storefrontKey } = JSON.parse(p.read("engine.json")).shops.default;
+    for (const secret of [key, storefrontKey]) {
+      assert.ok(/^[a-f0-9]{64}$/.test(secret));
+      keys.add(secret);
+    }
+  }
+  assert.equal(keys.size, 4);
+});
+
 test("upgrades the existing store, preserving credentials and unrelated settings", (t) => {
   const p = project(t);
   const files = ["engine.json", "pg_password", "compose.yaml", "filer.toml"];

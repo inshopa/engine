@@ -8,7 +8,7 @@ run without an Inshopa account. The installer only creates backend files.
 ## Start with Docker Compose
 
 Use Linux on amd64 with Node.js 22.18 or later and Docker Compose.
-The installer generates a project with its own shop key and database password.
+The installer generates independent management and storefront keys and a database password.
 
 ```sh
 npx create-inshopa@latest my-store
@@ -20,14 +20,14 @@ docker compose run --rm engine shops
 
 For direct image use, take `compose.yaml`, `engine.example.json` and `filer.toml`
 from [the template](packages/create-inshopa). Copy the example to
-`engine.json`, generate a unique random shop key and database password
+`engine.json`, generate distinct random management and storefront keys and a database password
 (at least 32 random bytes each), and store the password in `pg_password`.
 Keep the credentials outside source control. Use file mode 0600 and set
 `ENGINE_UID` and `ENGINE_GID` to the file owner's numeric IDs. The installer
-performs these steps on Linux. Keep both generated secrets across restarts.
+performs these steps on Linux. Keep all generated secrets across restarts.
 
-The 0.3.1 installer points both the migration and API services at
-`git.inshopa.ir/inshopa/engine:0.3.0`. Set `INSHOPA_ENGINE_IMAGE` to
+The 0.4.0 installer points both the migration and API services at
+`git.inshopa.ir/inshopa/engine:0.4.0`. Set `INSHOPA_ENGINE_IMAGE` to
 override this reference for both services.
 A fresh installation runs `engine migrate` before `serve`. The two persistent
 volumes contain the database and media. The local object network is private.
@@ -63,12 +63,12 @@ Use `worker` for a separate process with the same configuration.
   Keep Engine calls on the server. Check shop staff permissions before
   calling management functions. Never forward arbitrary browser JSON or paths.
 
-## Buyer storefront (unreleased source)
+## Buyer storefront
 
 Use the [storefront API](storefront/openapi.json) for catalog, cart, shipping,
-checkout, payment attempts, orders, cancellation and refund requests. The
-published 0.3.0 image and SDK 0.6.0 predate this change. Build matching
-sources before using these instructions. No database migration is needed.
+checkout, payment attempts, orders, cancellation and refund requests.
+Use Engine 0.4.0 and `@inshopa/api-client` 0.7.0 together.
+No new database migration is needed for this change.
 
 1. In the private `engine.json`, set `shops.<local-id>.storefrontKey` to an
    independently generated secret of at least 32 random bytes encoded as
@@ -86,7 +86,7 @@ sources before using these instructions. No database migration is needed.
 
 ## Seller management
 
-Engine 0.3.0 and `@inshopa/api-client` 0.6.0 support dashboard pairing.
+Engine 0.4.0 and `@inshopa/api-client` 0.7.0 support dashboard pairing.
 Verify the release before using the public installer. The management API uses
 `/v1/shops/{shopId}` and the selected shop's Bearer key. Keep the key and
 upload tokens in server code. A conflicting `X-Shop-ID` is rejected.
@@ -166,7 +166,16 @@ npm view create-inshopa@latest version
 npx create-inshopa@latest upgrade
 ```
 
-Installer 0.3.1 targets Engine 0.3.0. Leave PostgreSQL and storage running.
+**Breaking change for existing storefronts.** Before upgrading from 0.3.x
+or earlier, prepare the site server with `@inshopa/api-client` 0.7.0 and move
+buyer commerce to `/storefront` via `/server`. Generate a separate random
+`storefrontKey` for each shop (32 random bytes encoded as hex) in the private
+`engine.json`. Configure the matching key on the site server. Switch the site
+with Engine. The upgrade preserves existing configuration and does not
+generate missing keys. New 0.4.0 projects generate both keys automatically.
+Keep the management key for `/backend` only. Never expose either key to browsers.
+
+Installer 0.4.0 targets Engine 0.4.0. Leave PostgreSQL and storage running.
 Unset shell overrides for `INSHOPA_ENGINE_IMAGE` and `COMPOSE_ENV_FILES`.
 Allow a short interruption for all shops on this instance. The CLI pulls
 the version pinned in its bundled template, persists the image for both

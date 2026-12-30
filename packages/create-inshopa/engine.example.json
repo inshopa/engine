@@ -3,6 +3,7 @@
   "shops": {
     "default": {
       "key": "",
+      "storefrontKey": "",
       "identityIssuer": "",
       "shipping": {
         "OriginProvince": "",

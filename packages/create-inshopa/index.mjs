@@ -25,6 +25,7 @@ async function createProject() {
   const template = (name) => readFile(new URL(name, import.meta.url), "utf8");
   const config = JSON.parse(await template("engine.example.json"));
   config.shops.default.key = key();
+  config.shops.default.storefrontKey = key();
   config.storage.accessKey = key().slice(0, 20);
   config.storage.secretKey = key();
   const compose = (await template("compose.yaml"))

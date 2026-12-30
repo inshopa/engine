@@ -23,7 +23,16 @@ installer 0.3.1 or newer. Older installers create a directory named `upgrade`.
 Use `npm view create-inshopa@latest version` to check before running
 `npx create-inshopa@latest upgrade`.
 
-Installer 0.3.1 targets Engine 0.3.0. Keep PostgreSQL and storage running.
+**Breaking change for existing storefronts.** Before upgrading from 0.3.x
+or earlier, prepare the site server with `@inshopa/api-client` 0.7.0 and move
+buyer commerce to `/storefront` via `/server`. Generate a separate random
+`storefrontKey` for each shop (32 random bytes encoded as hex) in the private
+`engine.json`. Configure the matching key on the site server. Switch the site
+with Engine. The upgrade preserves existing configuration and does not
+generate missing keys. New 0.4.0 projects generate both keys automatically.
+Keep the management key for `/backend` only. Never expose either key to browsers.
+
+Installer 0.4.0 targets Engine 0.4.0. Keep PostgreSQL and storage running.
 The CLI pulls the official image and sets `INSHOPA_ENGINE_IMAGE` in the
 project's `.env`. It briefly stops all shops on this instance, runs migrations,
 starts Engine and checks health. Store settings, keys and volumes stay in
