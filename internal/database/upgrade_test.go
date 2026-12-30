@@ -80,6 +80,20 @@ func TestCommerceUpgrade(t *testing.T) {
 			if mode == "clean" && (shops != 1 || variants != 0) || mode != "clean" && (shops != 2 || variants != 2) {
 				t.Fatal(shops, variants)
 			}
+			// Recreate the released 002 boundary inside this disposable transaction.
+			exec("DROP TABLE dashboard_uploads,dashboard_requests,dashboard_links,dashboard_instance; ALTER TABLE audit_log DROP COLUMN dashboard_actor; DELETE FROM host_revisions WHERE version=3")
+			if runTx(ctx, tx, "status") == nil {
+				t.Fatal("missing host 003 accepted")
+			}
+			if e = runTx(ctx, tx, "apply"); e != nil {
+				t.Fatal(e)
+			}
+			exec("SAVEPOINT valid_host")
+			exec("UPDATE host_revisions SET digest='changed' WHERE version=3")
+			if runTx(ctx, tx, "apply") == nil {
+				t.Fatal("modified host history accepted")
+			}
+			exec("ROLLBACK TO valid_host")
 			exec("SAVEPOINT next_revision")
 			history := append(migrations.All(), contracttest.Next())
 			if runHistory(ctx, tx, "status", history) == nil {

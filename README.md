@@ -98,6 +98,41 @@ Shipping defaults are imported once. The operator provisions gateway secrets.
 Binding a replacement version requires a configured provider. Keep previous
 credentials under `previousGateways[provider]` while earlier attempts are open.
 
+## Optional seller dashboard
+
+This source adds a pairing protocol for a customer-hosted storefront and Engine. It requires a matching dashboard release and SDK with `verifyDashboard`. Engine 0.2.0 and SDK 0.5.0 predate this protocol. Unpaired shops make no dashboard calls. The operator keeps the database, object store, buyer sessions, API keys, gateway secrets and worker. Authorized management requests and responses including images pass through Inshopa's web server.
+
+1. Upgrade the migration and API services to the same compatible image. Run the normal Engine migration before the new server starts. Host migration 003 adds pairing, request receipts, upload ownership and audit attribution. Shared commerce history stays unchanged.
+2. Serve Engine behind a public HTTPS origin on port 443. A fixed path prefix is allowed if the proxy strips it before forwarding `/v1`. Serve the verification route below on the shop's verified storefront hostname. The SDK uses the same server-side instance as checkout. An internal Engine origin can differ from its public proxy base.
+3. In the corresponding empty Inshopa shop, select an external storefront. Under **تنظیمات ← سایت اختصاصی**, enter the public Engine base without `/v1` and start pairing. A team member with API-key permission can initiate the request. The owner verifies the code and approves the destination.
+4. Obtain the platform Ed25519 **public** key from the trusted platform operator (32 bytes, unpadded base64url). Export it as `INSHOPA_DASHBOARD_PUBLIC_KEY` in the operator shell. Use the local ID from the first command. Check the displayed platform shop, endpoint and local shop before typing `yes`. Pass the one-time code to the owner privately. Never put the code or challenge on the command line. The challenge expires in ten minutes, with at most five failed verification attempts.
+
+```sh
+docker compose run --rm engine shops list
+docker compose run --rm -e INSHOPA_DASHBOARD_PUBLIC_KEY engine dashboard pair --shop "$SHOP_ID"
+docker compose run --rm engine dashboard status --shop "$SHOP_ID"
+```
+
+For two shops on a single Engine, use one instance per site on the server. Select the instance from the trusted site configuration. Both sites can register the same public Engine base. Pair each local ID separately.
+
+```ts
+import { createStore } from "@inshopa/api-client/backend";
+
+const shop = (shopId: string, apiKey: string) =>
+  createStore({ shopId, engine: { baseUrl: process.env.ENGINE_URL!, apiKey } });
+
+export const clothing = shop(process.env.CLOTHING_ID!, process.env.CLOTHING_KEY!);
+export const digital = shop(process.env.DIGITAL_ID!, process.env.DIGITAL_KEY!);
+
+// POST /.well-known/inshopa-dashboard on the clothing storefront.
+// The digital site's handler uses digital.verifyDashboard instead.
+export const POST = (request: Request) => clothing.verifyDashboard(request);
+```
+
+The owner checks the authenticated shop and capabilities, then confirms. Use the panel's connection check after changing gateway or storage configuration. A request that times out can have committed. Inspect the resource before retrying and keep the original idempotency key and payload for supported operations.
+
+To revoke on the Engine, run `docker compose run --rm engine dashboard revoke --shop "$SHOP_ID"`. This invalidates local grants and pending codes. The panel owner can also revoke independently during an outage. Existing external commerce stays external. Reconnect by pairing the same shop again, including after rotating the platform issuer key or the Engine shop key. A move to another database with different identity requires a separate data transfer.
+
 ## Database upgrades
 
 The shared SQL source is [commercepg/migrations](commercepg/migrations).

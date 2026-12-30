@@ -21,6 +21,7 @@ import (
 
 	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/core/orders"
+	"inshopa.ir/engine/dashboard"
 	"inshopa.ir/engine/providers/googleauth"
 	"inshopa.ir/engine/providers/smsir"
 )
@@ -47,6 +48,7 @@ type Server struct {
 	storage *objects
 }
 type request struct {
+	grant *dashboard.Claims
 	commercepg.Store
 	scope, commerceBuyer string
 	*Server
@@ -107,6 +109,7 @@ func New(db *sql.DB, c Config) (*Server, error) {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	s.management(mux)
+	mux.HandleFunc("POST /v1/dashboard/{link}/{kind}", s.exchange)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		if s.DB.PingContext(r.Context()) != nil {
 			w.WriteHeader(503)
@@ -178,6 +181,15 @@ func (r *request) atomic(fn func() error) error {
 	r.tx = tx
 	r.Store = commercepg.New(tx)
 	defer func() { r.tx = nil; r.Store = commercepg.Store{} }()
+	if g := r.grant; g != nil {
+		var ok bool
+		if tx.QueryRowContext(r.Context(), "SELECT true FROM dashboard_links WHERE id=$1 AND state='active' AND revision=$2 FOR SHARE", g.ID, g.Revision).Scan(&ok) != nil || time.Now().Unix() >= g.Expires {
+			return unauthorized
+		}
+		if e = r.Audit(r.Context(), "dashboard."+g.Operation, g.ID, object{"request": g.Nonce}); e != nil {
+			return e
+		}
+	}
 	if e = fn(); e != nil {
 		return e
 	}
@@ -196,6 +208,15 @@ func (r *request) exec(query string, args ...any) error {
 }
 func (r *request) route(action string) (any, error) {
 	switch action {
+	case "dashboard-site":
+		var x struct {
+			Link  string
+			Token string
+		}
+		if r.read(&x) != nil {
+			return nil, invalid
+		}
+		return r.prove(x.Link, "site", dashboard.Exchange{Token: x.Token}, true)
 	case "shop":
 		return object{"id": r.shop}, nil
 	case "login", "otp", "verify", "google", "google-return", "identity", "logout", "password", "session":

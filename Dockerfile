@@ -7,6 +7,7 @@ RUN go mod download
 COPY core/ core/
 COPY commercepg/ commercepg/
 COPY management/ management/
+COPY dashboard/ dashboard/
 COPY providers/ providers/
 COPY internal/ internal/
 COPY cmd/ cmd/

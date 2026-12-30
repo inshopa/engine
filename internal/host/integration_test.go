@@ -15,11 +15,14 @@ import (
 	"time"
 
 	"inshopa.ir/engine/core/orders"
+	"inshopa.ir/engine/dashboard"
 	"inshopa.ir/engine/internal/database"
 	"inshopa.ir/engine/management/contracttest"
 )
 
-func TestStandalone(t *testing.T) {
+func TestStandalone(t *testing.T)        { testCheckout(t, false) }
+func TestDashboardCheckout(t *testing.T) { testCheckout(t, true) }
+func testCheckout(t *testing.T, delegated bool) {
 	dsn := os.Getenv("ENGINE_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("requires isolated inshopa_engine_test")
@@ -233,12 +236,28 @@ func TestStandalone(t *testing.T) {
 	if err != nil || stock != 0 || held != 0 || starts.Load() != 1 {
 		t.Fatal("settlement", err, stock, held)
 	}
+	issuer := dashboard.Private(dashboard.Random())
+	link := dashboard.Binding{ID: uuid(), Platform: uuid(), Base: "https://engine.example", Shop: shop, Revision: 7}
+	if delegated {
+		if _, err = db.Exec("INSERT INTO dashboard_links(id,shop,platform,revision,base,issuer_key,state,expires_at) VALUES($1,$2,$3,$4,$5,$6,'active',now())", link.ID, shop, link.Platform, link.Revision, link.Base, dashboard.Public(issuer)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	seller := func(method, path string, body object, want int) object {
 		t.Helper()
 		buf, _ := json.Marshal(body)
 		req := httptest.NewRequest(method, "/v1/shops/"+shop+path, bytes.NewReader(buf))
 		req.Header.Set("Authorization", "Bearer "+key)
 		req.Header.Set("Idempotency-Key", "return-key")
+		if delegated {
+			c := dashboard.Claims{Binding: link, Kind: "request", Actor: "tracker", Method: method, Target: path, Operation: dashboard.Operation(method, path), Body: dashboard.Hash(buf), Idempotency: "return-key"}
+			if method != "GET" {
+				c.Fresh = true
+				c.Delivery = true
+				c.Actor = "manager"
+			}
+			req.Header.Set("Authorization", "Dashboard "+dashboard.Sign(issuer, c, 30*time.Second))
+		}
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, req)
 		var got object
@@ -248,7 +267,11 @@ func TestStandalone(t *testing.T) {
 		return got
 	}
 	orderPath := "/orders/" + win.v["order"].(string)
-	if seller("GET", orderPath, nil, 200)["status"] != "paid" {
+	detail := seller("GET", orderPath, nil, 200)
+	if delegated && (len(detail["buyer"].(object)) != 0 || len(detail["snapshot"].(object)) != 0) {
+		t.Fatal("tracker received delivery details")
+	}
+	if detail["status"] != "paid" {
 		t.Fatal("missing seller payment")
 	}
 	seller("PATCH", orderPath+"/fulfillment", object{"status": "processing", "expected": object{"status": "pending", "tracking": ""}}, 200)

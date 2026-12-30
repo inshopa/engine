@@ -27,7 +27,7 @@ func main() {
 }
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: engine migrate | shops [list | info ID | create --name NAME] | serve | worker")
+		return errors.New("usage: engine migrate | shops [list | info ID | create --name NAME] | dashboard pair|status|revoke --shop ID | serve | worker")
 	}
 	dsn := os.Getenv("ENGINE_DATABASE_URL")
 	if dsn == "" {
@@ -51,6 +51,8 @@ func run(ctx context.Context, args []string) error {
 	defer db.Close()
 	db.SetMaxOpenConns(20)
 	switch args[0] {
+	case "dashboard":
+		return host.DashboardCLI(ctx, db, args[1:])
 	case "migrate":
 		if len(args) == 2 {
 			return database.Run(ctx, db, args[1])

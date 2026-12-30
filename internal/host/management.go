@@ -87,7 +87,7 @@ func (s *Server) management(mux *http.ServeMux) {
 		Authorized: func(r *request) core.Within[*request] {
 			return func(ctx context.Context, fn func(*request) error) error {
 				return r.atomic(func() error {
-					if !match("Bearer "+s.Config.Shops[r.shop].Key, r.Header.Get("Authorization")) {
+					if r.grant == nil && !match("Bearer "+s.Config.Shops[r.shop].Key, r.Header.Get("Authorization")) {
 						return unauthorized
 					}
 					return fn(r)
@@ -126,17 +126,26 @@ func (s *Server) management(mux *http.ServeMux) {
 		w.Header().Set("X-Request-ID", uuid())
 		shop := req.PathValue("shopId")
 		cfg, ok := s.Config.Shops[shop]
-		if !ok || !match("Bearer "+cfg.Key, req.Header.Get("Authorization")) || (req.Header.Get("X-Shop-ID") != "" && req.Header.Get("X-Shop-ID") != shop) {
+		r := &request{Server: s, config: cfg, shop: shop, Request: req}
+		token, external := strings.CutPrefix(req.Header.Get("Authorization"), "Dashboard ")
+		limit := int64(1 << 20)
+		if external && req.Method == "PUT" && strings.Contains(req.URL.Path, "/media/uploads/") {
+			limit = 10000000
+		}
+		req.Body = http.MaxBytesReader(w, req.Body, limit)
+		if !ok || (external && r.delegate(token) != nil) || (!external && !match("Bearer "+cfg.Key, req.Header.Get("Authorization"))) || (req.Header.Get("X-Shop-ID") != "" && req.Header.Get("X-Shop-ID") != shop) {
 			fail(w, req, unauthorized)
 			return
 		}
-		r := &request{Server: s, config: cfg, shop: shop}
 		if err := s.DB.QueryRowContext(req.Context(), "SELECT commerce_id FROM engine.shops WHERE id=$1", shop).Scan(&r.scope); err != nil {
 			fail(w, req, err)
 			return
 		}
-		req.Body = http.MaxBytesReader(w, req.Body, 1<<20)
+
 		r.Request = req.WithContext(context.WithValue(req.Context(), actorKey{}, r))
+		if r.extra(w) {
+			return
+		}
 		if shop != r.scope {
 			r.URL.Path = strings.Replace(r.URL.Path, "/shops/"+shop+"/", "/shops/"+r.scope+"/", 1)
 			r.URL.RawPath = ""
@@ -159,7 +168,11 @@ func (r *request) Audit(ctx context.Context, action, target string, data any) er
 	if err != nil {
 		return err
 	}
-	return r.exec("INSERT INTO audit_log(shop_id,action,target,data) VALUES(shop_uuid($1),$2,$3,$4)", r.shop, action, target, string(raw))
+	var actor any
+	if r.grant != nil {
+		actor = r.grant.Actor
+	}
+	return r.exec("INSERT INTO audit_log(shop_id,action,target,data,dashboard_actor) VALUES(shop_uuid($1),$2,$3,$4,$5)", r.shop, action, target, string(raw), actor)
 }
 func (r *request) Changed(ctx context.Context, variant string) error {
 	var active, enabled, wasLow bool
@@ -226,7 +239,7 @@ func (r *request) sellerOrders() (any, error) {
 	return object{"orders": management.OrderList(rows)}, e
 }
 func (r *request) sellerOrder() (any, error) {
-	d, e := orders.Get(r.Context(), reader{commercepg.New(r.DB), r.DB}, orders.Scope{Shop: r.scope, Delivery: true}, r.PathValue("orderId"), time.Now)
+	d, e := orders.Get(r.Context(), reader{commercepg.New(r.DB), r.DB}, orders.Scope{Shop: r.scope, Delivery: r.grant == nil || r.grant.Delivery}, r.PathValue("orderId"), time.Now)
 	if e != nil {
 		return nil, e
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"inshopa.ir/engine/dashboard"
 	"io"
 	"net/http"
 	"time"
@@ -43,12 +44,21 @@ func (r *request) prepareImage() (any, error) {
 		if e != nil {
 			return e
 		}
-		if cap.ImageCount >= 10 {
+		if cap.ImageCount >= dashboard.MaxImages {
 			return problem(409, "IMAGE_LIMIT_REACHED", "")
+		}
+		if g := r.grant; g != nil {
+			token = r.dashboardKey("upload/" + uid)
+			if e := r.exec("INSERT INTO dashboard_uploads VALUES($1,$2,$3,$4)", uid, g.ID, g.Actor, expires); e != nil {
+				return e
+			}
 		}
 		return r.MediaCreateUpload(r.Context(), pg.MediaCreateUploadParams{UploadID: uid, ShopID: r.scope, ProductID: product, TokenHash: digest(token), ExpiresAt: expires})
 	})
-	return object{"upload_id": uid, "upload_url": "/v1/media/uploads/" + uid, "method": "PUT", "headers": object{"X-Upload-Token": token}, "expires_at": expires, "maximum_input_bytes": 10000000, "local_object_store_mock": false}, err
+	if r.grant != nil {
+		token = ""
+	}
+	return object{"upload_id": uid, "upload_url": "/v1/media/uploads/" + uid, "method": "PUT", "headers": object{"X-Upload-Token": token}, "expires_at": expires, "maximum_input_bytes": dashboard.MaxImageBytes, "local_object_store_mock": false}, err
 }
 func (s *Server) uploadImage(w http.ResponseWriter, req *http.Request) {
 	if s.storage == nil {
@@ -63,7 +73,7 @@ func (s *Server) uploadImage(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	shop := u.ShopID
-	raw, e := io.ReadAll(http.MaxBytesReader(w, req.Body, 10000000))
+	raw, e := io.ReadAll(http.MaxBytesReader(w, req.Body, dashboard.MaxImageBytes))
 	if e != nil {
 		fail(w, req, problem(422, "INVALID_IMAGE", ""))
 		return
@@ -82,6 +92,10 @@ func (s *Server) uploadImage(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r := request{Server: s, Request: req}
+	if a, ok := ctx.Value(actorKey{}).(*request); ok {
+		r.grant = a.grant
+		r.shop = a.shop
+	}
 	e = r.atomic(func() error {
 		locked, e := r.MediaLockUpload(ctx, pg.MediaLockUploadParams{UploadID: uid})
 		if e != nil {
@@ -117,6 +131,9 @@ func (r *request) attachImage() (any, error) {
 		return nil, invalid
 	}
 	product := r.PathValue("productId")
+	if e := r.checkUpload(b.Upload); e != nil {
+		return nil, e
+	}
 	out := management.ProductImage{ID: uuid()}
 	out.URL = "/v1/media/" + out.ID
 	e := r.atomic(func() error {
@@ -148,7 +165,7 @@ func (r *request) attachImage() (any, error) {
 		if e != nil {
 			return e
 		}
-		if pos.ImageCount >= 10 {
+		if pos.ImageCount >= dashboard.MaxImages {
 			return problem(409, "IMAGE_LIMIT_REACHED", "")
 		}
 		mid := u.MediaObjectID.String
@@ -198,6 +215,9 @@ func (s *Server) cleanupImages(ctx context.Context) error {
 	if s.storage == nil {
 		return nil
 	}
+	if _, e := s.DB.ExecContext(ctx, "DELETE FROM dashboard_uploads WHERE expires_at<=now()"); e != nil {
+		return e
+	}
 	if _, e := s.DB.ExecContext(ctx, "DELETE FROM media_uploads WHERE status!='attached' AND expires_at<=now()"); e != nil {
 		return e
 	}
@@ -229,7 +249,8 @@ func (s *Server) getImage(w http.ResponseWriter, req *http.Request) {
 	}
 	e := s.DB.QueryRowContext(req.Context(), `SELECT s.id,m.object_key,m.sha256,m.size_bytes,p.status FROM product_images i JOIN media_objects m ON (m.shop_id,m.id)=(i.shop_id,i.media_object_id) JOIN products p ON (p.shop_id,p.id)=(i.shop_id,i.product_id) JOIN shops s ON s.commerce_id=i.shop_id WHERE i.id::text=$1 AND m.bucket=$2`, req.PathValue("imageId"), s.storage.bucket).Scan(&shop, &key, &hash, &n, &status)
 	cfg, ok := s.Config.Shops[shop]
-	if e != nil || !ok || (status != "published" && !match("Bearer "+cfg.Key, req.Header.Get("Authorization"))) || req.Header.Get("X-Shop-ID") != "" && req.Header.Get("X-Shop-ID") != shop {
+	actor, _ := req.Context().Value(actorKey{}).(*request)
+	if e != nil || !ok || (status != "published" && (actor == nil || actor.grant == nil || actor.shop != shop) && !match("Bearer "+cfg.Key, req.Header.Get("Authorization"))) || req.Header.Get("X-Shop-ID") != "" && req.Header.Get("X-Shop-ID") != shop {
 		fail(w, req, sql.ErrNoRows)
 		return
 	}
