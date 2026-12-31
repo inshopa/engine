@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"inshopa.ir/engine/providers/snapppay"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -30,7 +31,12 @@ func TestDigiRecovery(t *testing.T) {
 	testCheckout(t, checkoutCase{provider: "digipay", gateway: testDigiGateway(), run: testDigi})
 }
 
+func TestPaymentBasket(t *testing.T) {
+	testCheckout(t, checkoutCase{basket: true, provider: "snapppay", gateway: recoveryGateway(t, "snapppay")})
+}
+
 type checkoutCase struct {
+	basket           bool
 	dashboard, retry bool
 	provider         string
 	gateway          Gateway
@@ -110,7 +116,7 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 		cfg.Shops[shop].Gateways[tc.provider] = tc.gateway
 	}
 	storage := os.Getenv("ENGINE_TEST_S3")
-	if tc.run != nil {
+	if tc.run != nil || tc.basket {
 		storage = ""
 	}
 	if storage != "" {
@@ -219,7 +225,7 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 		s.Config.Shops[shop] = before
 
 	}
-	if tc.run == nil {
+	if tc.run == nil && !tc.basket {
 		// Seed only the delivery boundary. Verification, linking, password hashing
 		// and all sessions run through the same HTTP handlers as a shop.
 		phone := "+989120001122"
@@ -280,6 +286,15 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 			t.Fatal("setup", setup, err)
 		}
 	}
+	var otherVariant string
+	if tc.basket {
+		if _, err = db.Exec("UPDATE products SET snapppay_category='special',snapppay_commission_type=203,digipay_brand='Brand',digipay_product_type=2 WHERE shop_id=$1", shop); err != nil {
+			t.Fatal(err)
+		}
+		otherVariant = variant
+		variant = ""
+		put(30000)
+	}
 	sessions := []string{}
 	quotes := []string{}
 	dest := object{"destination": object{"full_name": "Test Buyer", "province_id": "a", "city_id": "b", "postal_code": "1234567890", "address": "A valid street address"}}
@@ -289,7 +304,80 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 		if code, v := visit("PUT", cart+"/items/"+variant, session, "", object{"quantity": 1}); code != 200 {
 			t.Fatal(code, v)
 		}
+		if tc.basket {
+			if code, v := visit("PUT", cart+"/items/"+otherVariant, session, "", object{"quantity": 1}); code != 200 {
+				t.Fatal(code, v)
+			}
+		}
 		quotes = append(quotes, quote(session, dest))
+	}
+	if tc.basket {
+		var issued int
+		var first []snapppay.Item
+		s.paymentTransport = paymentTransport(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/api/online/payment/v1/token":
+				issued++
+				var in snapppay.Purchase
+				if err := json.NewDecoder(req.Body).Decode(&in); err != nil || in.Amount != 40100 || len(in.Carts) != 1 || in.Carts[0].Shipping != 100 || len(in.Carts[0].Items) != 2 {
+					t.Fatal(in, err)
+				}
+				items := in.Carts[0].Items
+				for _, x := range items {
+					if x.Amount == 10000 && x.Category == "special" && x.Commission == 203 || x.Amount == 30000 && x.Category == "books" && x.Commission == 100 {
+						continue
+					}
+					t.Fatal(x)
+				}
+				if issued == 1 {
+					first = items
+					return reply(`{"successful":false}`)
+				}
+				if !slices.Equal(items, first) {
+					t.Fatal("basket changed")
+				}
+				return reply(`{"successful":true,"response":{"paymentToken":"basket","paymentPageUrl":"https://api.snapppay.ir/pay/session-1"}}`)
+			case "/api/online/offer/v1/eligible":
+				return reply(`{"successful":true,"response":{"eligible":true,"title_message":"test","description":"test"}}`)
+			default:
+				if strings.HasSuffix(req.URL.Path, "/oauth/token") {
+					return reply(`{"access_token":"test"}`)
+				}
+				t.Fatal(req.URL.Path)
+				return nil, invalid
+			}
+		})
+		code, v := visit("POST", cart+"/checkout", sessions[0], "first-basket", object{"quote_id": quotes[0], "payment_method": "snapppay"})
+		if code != 200 || v["payment_status"] != "failed" {
+			t.Fatal(code, v)
+		}
+		order := v["order_id"].(string)
+		if _, err = db.Exec("UPDATE products SET snapppay_category='changed',digipay_brand='changed' WHERE shop_id=$1", shop); err != nil {
+			t.Fatal(err)
+		}
+		store := commercepg.New(db)
+		if _, err = store.PaymentBasket(ctx, uuid(), order, ""); err == nil {
+			t.Fatal("foreign order")
+		}
+		b, err := store.PaymentBasket(ctx, shop, order, "books")
+		if err != nil || len(b.Lines) != 2 {
+			t.Fatal(err, b)
+		}
+		for _, line := range b.Lines {
+			if line.Variant == otherVariant && (line.Brand != "Brand" || line.ProductType != 2) {
+				t.Fatal(line)
+			}
+		}
+		for range 2 {
+			code, v = visit("POST", "/v1/me/orders/"+order+"/payment-attempts", sessions[0], "retry-basket", object{"payment_method": "snapppay"})
+			if code != 200 || v["payment_status"] != "pending" {
+				t.Fatal(code, v)
+			}
+		}
+		if issued != 2 {
+			t.Fatal(issued)
+		}
+		return
 	}
 	if !delegated && !retryCase && tc.run == nil {
 		t.Run("buyer session isolation", func(t *testing.T) {

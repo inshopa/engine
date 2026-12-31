@@ -135,10 +135,10 @@ func (r *request) process(kind, key string) {
 }
 func (r *request) load(key string) (operation, string, error) {
 	a := operation{Attempt: key, Shop: r.shop}
-	var raw, details []byte
+	var details []byte
 	var status, fingerprint string
-	e := r.DB.QueryRowContext(r.Context(), `SELECT a.shop_id,a.gateway_version_id,a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),o.total_irr,o.quote_snapshot,a.details,g.fingerprint,a.callback_url,coalesce(a.bank_order_id,0),coalesce(a.mellat_sale_reference_id,0)
- FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Scope, &a.GatewayID, &a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &raw, &details, &fingerprint, &a.Callback, &a.BankOrder, &a.MellatReceipt)
+	e := r.DB.QueryRowContext(r.Context(), `SELECT a.shop_id,a.gateway_version_id,a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),o.total_irr,a.details,g.fingerprint,a.callback_url,coalesce(a.bank_order_id,0),coalesce(a.mellat_sale_reference_id,0)
+ FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Scope, &a.GatewayID, &a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &details, &fingerprint, &a.Callback, &a.BankOrder, &a.MellatReceipt)
 	if e != nil {
 		return a, status, e
 	}
@@ -161,7 +161,7 @@ func (r *request) load(key string) (operation, string, error) {
 		Return     url.Values
 		Candidates map[string]url.Values
 	}
-	if json.Unmarshal(raw, &a.Quote) != nil || json.Unmarshal(details, &d) != nil {
+	if json.Unmarshal(details, &d) != nil {
 		return a, status, invalid
 	}
 	a.Return = d.Return
@@ -269,6 +269,14 @@ func (r *request) executePayment(key, status string, g Gateway, a operation) boo
 		a.MellatReceipt = receipt
 	}
 	if a.Operation == "start" && g.Endpoint == "" {
+		switch a.Provider {
+		case "digipay", "snapppay", "torobpay", "payping", "pasargad":
+			basket, err := commercepg.New(r.DB).PaymentBasket(ctx, a.Scope, a.Order, g.Snapp.Category)
+			if err != nil {
+				return r.persistStart(a, payments.StartResult{State: payments.NotStarted}) == nil
+			}
+			a.Basket = basket
+		}
 		v, err := g.start(ctx, a, r.paymentTransport)
 		if err != nil || v.State == payments.Unknown {
 			return false

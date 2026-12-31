@@ -96,7 +96,11 @@ func (q *Queries) CommerceCreateCart(ctx context.Context, arg CommerceCreateCart
 }
 
 const CommerceCreateOrder = `-- name: CommerceCreateOrder :exec
-INSERT INTO orders(id,shop_id,buyer_user_id,checkout_idempotency_key,request_hash,quote_id,buyer_snapshot,quote_snapshot,total_irr,shipping_irr,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+INSERT INTO orders(id,shop_id,buyer_user_id,checkout_idempotency_key,request_hash,quote_id,buyer_snapshot,quote_snapshot,total_irr,shipping_irr,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb || jsonb_build_object('_gateway',(
+ SELECT jsonb_object_agg(p.id,jsonb_build_object('brand',p.digipay_brand,'type',p.digipay_product_type,'category',p.snapppay_category,'commission',p.snapppay_commission_type))
+ FROM products p WHERE p.shop_id=$2 AND p.id IN
+ (SELECT (jsonb_array_elements($8::jsonb->'items')->>'product_id')::uuid)
+)),$9,$10,$11,$12)
 `
 
 type CommerceCreateOrderParams struct {

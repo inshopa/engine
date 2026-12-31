@@ -13,7 +13,7 @@ import (
 )
 
 const CommerceGetOrderView = `-- name: CommerceGetOrderView :one
-SELECT o.id,o.shop_id,o.status,o.fulfillment_status,o.shipment_hold,o.tracking,o.total_irr,o.shipping_irr,o.accepted_payment_attempt_id,o.created_at,o.expires_at,o.buyer_snapshot,o.quote_snapshot FROM orders o WHERE o.id=$1 AND ($2::text='' OR o.buyer_user_id::text=$2) AND ($3::text='' OR o.shop_id::text=$3)
+SELECT o.id,o.shop_id,o.status,o.fulfillment_status,o.shipment_hold,o.tracking,o.total_irr,o.shipping_irr,o.accepted_payment_attempt_id,o.created_at,o.expires_at,o.buyer_snapshot,(o.quote_snapshot - '_gateway')::jsonb AS quote_snapshot FROM orders o WHERE o.id=$1 AND ($2::text='' OR o.buyer_user_id::text=$2) AND ($3::text='' OR o.shop_id::text=$3)
 `
 
 type CommerceGetOrderViewParams struct {

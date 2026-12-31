@@ -47,7 +47,11 @@ SELECT id FROM payment_attempts WHERE order_id=sqlc.arg(order_id) ORDER BY creat
 SELECT snapshot,fingerprint,expires_at FROM checkout_quotes WHERE id=sqlc.arg(quote_id) AND user_id=sqlc.arg(user_id) AND shop_id=sqlc.arg(shop_id);
 
 -- name: CommerceCreateOrder :exec
-INSERT INTO orders(id,shop_id,buyer_user_id,checkout_idempotency_key,request_hash,quote_id,buyer_snapshot,quote_snapshot,total_irr,shipping_irr,created_at,expires_at) VALUES(sqlc.arg(order_id),sqlc.arg(shop_id),sqlc.arg(user_id),sqlc.arg(idempotency_key),sqlc.arg(request_hash),sqlc.arg(quote_id),sqlc.arg(buyer_snapshot),sqlc.arg(quote_snapshot),sqlc.arg(total_irr),sqlc.arg(shipping_irr),sqlc.arg(created_at),sqlc.arg(expires_at));
+INSERT INTO orders(id,shop_id,buyer_user_id,checkout_idempotency_key,request_hash,quote_id,buyer_snapshot,quote_snapshot,total_irr,shipping_irr,created_at,expires_at) VALUES(sqlc.arg(order_id),sqlc.arg(shop_id),sqlc.arg(user_id),sqlc.arg(idempotency_key),sqlc.arg(request_hash),sqlc.arg(quote_id),sqlc.arg(buyer_snapshot),sqlc.arg(quote_snapshot)::jsonb || jsonb_build_object('_gateway',(
+ SELECT jsonb_object_agg(p.id,jsonb_build_object('brand',p.digipay_brand,'type',p.digipay_product_type,'category',p.snapppay_category,'commission',p.snapppay_commission_type))
+ FROM products p WHERE p.shop_id=sqlc.arg(shop_id) AND p.id IN
+ (SELECT (jsonb_array_elements(sqlc.arg(quote_snapshot)::jsonb->'items')->>'product_id')::uuid)
+)),sqlc.arg(total_irr),sqlc.arg(shipping_irr),sqlc.arg(created_at),sqlc.arg(expires_at));
 
 -- name: CommerceReserveVariantStock :execrows
 UPDATE product_variants AS v SET stock_available=v.stock_available-sqlc.arg(quantity) WHERE v.id=sqlc.arg(variant_id) AND v.shop_id=sqlc.arg(shop_id) AND v.stock_available>=sqlc.arg(quantity) AND v.status='active' AND ((v.combination_key='default')=(SELECT p.variant_mode='simple' FROM products p WHERE p.id=v.product_id AND p.shop_id=v.shop_id));

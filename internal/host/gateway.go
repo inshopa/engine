@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"inshopa.ir/engine/core/orders"
+	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/core/payments"
 	"inshopa.ir/engine/providers/bankipg"
 	"inshopa.ir/engine/providers/digipay"
@@ -76,9 +76,9 @@ type operation struct {
 	Shop, Provider, Attempt, Order, Operation, OperationID, Reference, Callback string
 	Amount                                                                      int64
 	Return                                                                      url.Values
-	Quote                                                                       orders.Quote `json:"-"`
-	InquiryOnly                                                                 bool         `json:"-"`
-	BankOrder, MellatReceipt                                                    int64        `json:"-"`
+	Basket                                                                      commercepg.Basket `json:"-"`
+	InquiryOnly                                                                 bool              `json:"-"`
+	BankOrder, MellatReceipt                                                    int64             `json:"-"`
 }
 type result struct {
 	Reference, URL, Outcome, OperationID string
@@ -98,7 +98,7 @@ func (g Gateway) custom(ctx context.Context, in operation) (result, error) {
 	return out, nil
 }
 func (g Gateway) start(ctx context.Context, a operation, transport http.RoundTripper) (payments.StartResult, error) {
-	q := a.Quote
+	q := a.Basket
 	in := reconcile.Start{Attempt: a.Attempt, Order: a.Order, Phone: q.Phone, Amount: a.Amount, BankOrder: a.BankOrder, Shipping: q.Shipping, Destination: q.Destination, Callback: a.Callback}
 	switch a.Provider {
 	case "zibal":
@@ -113,10 +113,7 @@ func (g Gateway) start(ctx context.Context, a operation, transport http.RoundTri
 	case "payping":
 		return in.Payping(ctx, &payping.Client{Transport: transport}, g.Merchant)
 	case "snapppay", "torobpay", "digipay":
-		lines := make([]reconcile.Line, 0, len(q.Items))
-		for _, v := range q.Items {
-			lines = append(lines, reconcile.Line{Variant: v.VariantID, Product: v.ProductID, Name: v.Title, Quantity: v.Quantity, Price: v.UnitPrice, Category: g.Snapp.Category})
-		}
+		lines := q.Lines
 		switch a.Provider {
 		case "snapppay":
 			return in.Snapp(ctx, snapppay.Client{Transport: transport}, snapppay.ServiceURL(g.BaseURL), g.Snapp, lines)
