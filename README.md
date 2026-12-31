@@ -57,6 +57,11 @@ Use `worker` for a separate process with the same configuration.
   returned state to the initiating browser on the server. An unverified
   account needs a phone verification before checkout. The optional password
   remains valid across OTP sign-ins. Sessions expire after 24 hours.
+  For recovery, sign in with SMS and set a new password. Changing the password
+  ends other sessions for this buyer in this shop. Password login allows ten
+  attempts per phone and shop in a 15-minute window.
+  The shared Go [auth rules](core/auth) use host-selected policies. Engine
+  retains bcrypt credentials and its own per-shop identity records.
 - For custom or managed sign-in set `identityIssuer` to the trusted issuer
   used by your server. Only a trusted backend should hold the shop key.
   It can manage products, issue buyer sessions and record manual refunds.

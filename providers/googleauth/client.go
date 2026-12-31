@@ -12,6 +12,7 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
+	"inshopa.ir/engine/core/auth"
 )
 
 const Issuer = "https://accounts.google.com"
@@ -20,10 +21,7 @@ type Client struct {
 	ClientID, ClientSecret, RedirectURI string
 	Transport                           http.RoundTripper
 }
-type Identity struct {
-	Subject, Email string
-	EmailVerified  bool
-}
+type Identity = auth.Profile
 
 func (c Client) provider(ctx context.Context) (context.Context, *oidc.Provider, error) {
 	client := &http.Client{Transport: c.Transport, Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -77,5 +75,5 @@ func (c Client) Verify(ctx context.Context, code, verifier, nonceHash string) (I
 	if id.AccessTokenHash != "" && id.VerifyAccessToken(token.AccessToken) != nil {
 		return Identity{}, invalid
 	}
-	return Identity{id.Subject, claims.Email, claims.EmailVerified}, nil
+	return Identity{Subject: id.Subject, Email: claims.Email, EmailVerified: claims.EmailVerified}, nil
 }

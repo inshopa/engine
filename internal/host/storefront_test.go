@@ -50,13 +50,43 @@ func exerciseStorefront(t *testing.T, builtin bool) {
 	if _, e = db.Exec("INSERT INTO shops(id,name) VALUES($1,'B')", other); e != nil {
 		t.Fatal(e)
 	}
-	a := Shop{Key: id() + id(), StorefrontKey: id() + id(), Shipping: orders.ReadShippingRecord{OriginProvince: "a", OriginCity: "b", LocalFeeIrr: 100}, Cities: map[string][]string{"a": {"b"}}, Gateways: map[string]Gateway{"saman": {Sandbox: true}}}
-	b := Shop{Key: id() + id(), StorefrontKey: id() + id()}
+	a := Shop{IdentityIssuer: "https://identity.example", Key: id() + id(), StorefrontKey: id() + id(), Shipping: orders.ReadShippingRecord{OriginProvince: "a", OriginCity: "b", LocalFeeIrr: 100}, Cities: map[string][]string{"a": {"b"}}, Gateways: map[string]Gateway{"saman": {Sandbox: true}}}
+	b := Shop{IdentityIssuer: a.IdentityIssuer, Key: id() + id(), StorefrontKey: id() + id()}
 	server, e := New(db, Config{PublicURL: "http://localhost:8080", Shops: map[string]Shop{shop: a, other: b}})
 	if e != nil {
 		t.Fatal(e)
 	}
 	h := server.Handler()
+	t.Run("same managed identity in two shops", func(t *testing.T) {
+		login := func(selector, key string) (string, string) {
+			t.Helper()
+			req := httptest.NewRequest("POST", "/v1/identity", strings.NewReader(`{"identity":{"issuer":"https://identity.example","subject":"same","phone":"+989120001111","verified":true}}`))
+			req.Header.Set("X-Shop-ID", selector)
+			req.Header.Set("Authorization", "Bearer "+key)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			var reply struct{ Buyer, Session string }
+			if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &reply) != nil || reply.Buyer == "" || reply.Session == "" {
+				t.Fatal("identity", rec.Code)
+			}
+			return reply.Buyer, reply.Session
+		}
+		first, token := login(shop, a.Key)
+		second, _ := login(other, b.Key)
+		again, _ := login(shop, a.Key)
+		if first == second || first != again {
+			t.Fatal("subject ownership")
+		}
+		req := httptest.NewRequest("GET", "/v1/storefront/session", nil)
+		req.Header.Set("X-Shop-ID", other)
+		req.Header.Set("Authorization", "Bearer "+b.StorefrontKey)
+		req.Header.Set("X-Session-Token", token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 401 {
+			t.Fatal("session crossed shops", rec.Code)
+		}
+	})
 	var tokens []string
 	for i, phone := range []string{"+989121234561", "+989121234562"} {
 		buyer, token, product := id(), id()+id(), uuid()
@@ -224,7 +254,19 @@ func exerciseStorefront(t *testing.T, builtin bool) {
 		session := auth("verify", verify, "", 200)["session"].(string)
 		auth("verify", verify, "", 401)
 		auth("password", `{"password":"fixture-password"}`, session, 200)
-		auth("login", `{"phone":"09123333333","password":"fixture-password"}`, "", 200)
+		login := `{"phone":"09123333333","password":"fixture-password"}`
+		older := auth("login", login, "", 200)["session"].(string)
+		auth("password", `{"password":"another-password"}`, session, 200)
+		auth("password", `{"password":"rejected-password"}`, older, 401)
+		for i := 1; i < buyerPolicy.PasswordAttempts; i++ {
+			auth("login", login, "", 401)
+		}
+		valid := `{"phone":"09123333333","password":"another-password"}`
+		auth("login", valid, "", 401)
+		if _, err := db.Exec("UPDATE challenges SET expires=now()-interval '1 second' WHERE shop=$1 AND kind='password'", shop); err != nil {
+			t.Fatal(err)
+		}
+		auth("login", valid, "", 200)
 		local.BuyerAuth = "custom"
 		local.BuyerEndpoint = "https://provider.example/auth"
 		local.BuyerSecret = dashboard.Random()

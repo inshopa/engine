@@ -1,32 +1,21 @@
 package host
 
 import (
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"golang.org/x/crypto/bcrypt"
-	"math/big"
-	"regexp"
-	"strings"
+	"time"
+
+	"inshopa.ir/engine/core/auth"
 )
 
-var mobile = regexp.MustCompile("^\\+989[0-9]{9}$")
+var buyerPolicy = auth.Policy{
+	SessionTTL: 24 * time.Hour, OTPAttempts: 5,
+	Password:         auth.PasswordPolicy{Format: "bcrypt", MinBytes: 10, MaxBytes: 72},
+	PasswordAttempts: 10, PasswordWindow: 15 * time.Minute,
+}
 
-func normalize(phone string) string {
-	if strings.HasPrefix(phone, "09") {
-		return "+98" + phone[1:]
-	}
-	return phone
-}
-func mac(key, msg string) string {
-	h := hmac.New(sha256.New, []byte(key))
-	h.Write([]byte(msg))
-	return hex.EncodeToString(h.Sum(nil))
-}
+func normalize(phone string) string { return auth.Phone(phone) }
+func mac(key, msg string) string    { return auth.MAC(key, msg) }
 
 type claims struct {
 	Issuer, Subject, Phone string
@@ -36,13 +25,13 @@ type claims struct {
 func (r *request) link(c claims, active string) (string, error) {
 	var buyer string
 	ctx := r.Context()
-	if c.Issuer == "" || c.Subject == "" || len(c.Subject) > 255 || c.Verified && !mobile.MatchString(c.Phone) {
+	if c.Issuer == "" || !auth.ValidSubject(c.Subject) || c.Verified && (c.Phone == "" || c.Phone != auth.Phone(c.Phone)) {
 		return "", invalid
 	}
 	err := r.atomic(func() error {
 		e := r.tx.QueryRowContext(ctx, "SELECT buyer FROM engine.identities WHERE shop=$1 AND issuer=$2 AND subject=$3 FOR UPDATE", r.shop, c.Issuer, c.Subject).Scan(&buyer)
 		if e == nil {
-			if active != "" && active != buyer {
+			if !auth.CanLink(active, buyer) {
 				return conflict
 			}
 			if c.Verified {
@@ -87,7 +76,7 @@ func (r *request) auth(action string) (any, error) {
 	}
 	phone := normalize(in.Phone)
 	if action == "otp" || action == "login" || action == "verify" {
-		if !mobile.MatchString(phone) {
+		if phone == "" {
 			return nil, invalid
 		}
 	}
@@ -113,20 +102,48 @@ func (r *request) auth(action string) (any, error) {
 			err = r.DB.QueryRowContext(ctx, "SELECT verified FROM engine.buyers WHERE shop=$1 AND id=$2", r.shop, r.buyer).Scan(&verified)
 			return object{"buyer": r.buyer, "verified": verified}, err
 		}
-		if len(in.Password) < 10 || len(in.Password) > 72 {
+		if !buyerPolicy.Password.Valid(in.Password) {
 			return nil, invalid
 		}
-		hash, e := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+		hash, e := buyerPolicy.Password.Hash(in.Password)
 		if e != nil {
 			return nil, e
 		}
 		err = r.atomic(func() error {
-			return r.exec("UPDATE engine.buyers SET password_hash=$3 WHERE shop=$1 AND id=$2 AND verified", r.shop, r.buyer, string(hash))
+			change := auth.Change{
+				Verify: func() error {
+					var owner string
+					if e := r.tx.QueryRowContext(ctx, "SELECT buyer FROM engine.sessions WHERE shop=$1 AND digest=$2 AND expires>now() FOR UPDATE", r.shop, digest(r.Header.Get("X-Session"))).Scan(&owner); e != nil || owner != r.buyer {
+						return unauthorized
+					}
+					return nil
+				},
+				Save: func() error {
+					return r.exec("UPDATE engine.buyers SET password_hash=$3 WHERE shop=$1 AND id=$2 AND verified", r.shop, r.buyer, hash)
+				},
+				Revoke: func() error {
+					_, e := r.tx.ExecContext(ctx, "DELETE FROM engine.sessions WHERE shop=$1 AND buyer=$2 AND digest<>$3", r.shop, r.buyer, digest(r.Header.Get("X-Session")))
+					return e
+				},
+			}
+			return change.Apply()
 		})
 		return object{"ok": err == nil}, err
 	case "login":
 		var hash string
-		if len(in.Password) > 72 || r.DB.QueryRowContext(ctx, "SELECT id,password_hash FROM engine.buyers WHERE shop=$1 AND phone=$2 AND verified", r.shop, phone).Scan(&buyer, &hash) != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
+		// Limit credential attempts per shop and phone, independently of OTP delivery.
+		if r.DB.QueryRowContext(ctx, "SELECT id,password_hash FROM engine.buyers WHERE shop=$1 AND phone=$2 AND verified AND password_hash IS NOT NULL", r.shop, phone).Scan(&buyer, &hash) != nil {
+			return nil, unauthorized
+		}
+		var attempts int
+		e := r.DB.QueryRowContext(ctx, `INSERT INTO engine.challenges(shop,id,kind,digest,payload,expires,tries)
+ VALUES($1,$2,'password','','{}',now()+make_interval(secs=>$3),1)
+ ON CONFLICT(shop,id) DO UPDATE SET tries=CASE WHEN engine.challenges.expires<=now() THEN 1 ELSE least(engine.challenges.tries+1,$4) END,
+ expires=CASE WHEN engine.challenges.expires<=now() THEN excluded.expires ELSE engine.challenges.expires END RETURNING tries`, r.shop, digest("password:"+phone), buyerPolicy.PasswordWindow.Seconds(), buyerPolicy.PasswordAttempts+1).Scan(&attempts)
+		if e != nil {
+			return nil, e
+		}
+		if !auth.WithinLimit(attempts, buyerPolicy.PasswordAttempts) || !buyerPolicy.Password.Verify(hash, in.Password) {
 			return nil, unauthorized
 		}
 	case "otp":
@@ -135,11 +152,11 @@ func (r *request) auth(action string) (any, error) {
 			return nil, e
 		}
 		defer sms.CloseIdleConnections()
-		n, e := rand.Int(rand.Reader, big.NewInt(1000000))
+		code, e := auth.OTP()
 		if e != nil {
 			return nil, e
 		}
-		code := fmt.Sprintf("%06d", n)
+
 		result, e := r.DB.ExecContext(ctx, `INSERT INTO engine.challenges(shop,id,kind,digest,payload,expires) VALUES($1,$2,'sms',$3,'{}',now()+interval '3 minutes')
  ON CONFLICT(shop,id) DO UPDATE SET digest=excluded.digest,expires=excluded.expires,tries=0
  WHERE engine.challenges.expires<now()+interval '2 minutes'`, r.shop, digest(phone), mac(r.config.Key, phone+code))
@@ -155,8 +172,8 @@ func (r *request) auth(action string) (any, error) {
 		return object{"sent": true}, nil
 	case "verify":
 		var expected string
-		err = r.DB.QueryRowContext(ctx, "UPDATE engine.challenges SET tries=tries+1 WHERE shop=$1 AND id=$2 AND kind='sms' AND expires>now() AND tries<5 RETURNING digest", r.shop, digest(phone)).Scan(&expected)
-		if err != nil || !match(expected, mac(r.config.Key, phone+in.Code)) {
+		err = r.DB.QueryRowContext(ctx, "UPDATE engine.challenges SET tries=tries+1 WHERE shop=$1 AND id=$2 AND kind='sms' AND expires>now() AND tries<$3 RETURNING digest", r.shop, digest(phone), buyerPolicy.OTPAttempts).Scan(&expected)
+		if err != nil || !auth.VerifyOTP(expected, r.config.Key, phone, in.Code) {
 			return nil, unauthorized
 		}
 		if e := r.DB.QueryRowContext(ctx, "DELETE FROM engine.challenges WHERE shop=$1 AND id=$2 AND digest=$3 AND expires>now() RETURNING digest", r.shop, digest(phone), expected).Scan(&expected); e != nil {
@@ -178,14 +195,14 @@ func (r *request) auth(action string) (any, error) {
 				return nil, e
 			}
 		}
-		nonce, state, verifier := id(), id(), id()+id()
-		target, e := g.Start(ctx, state, nonce, verifier)
+		state := id()
+		flow, e := auth.Begin(ctx, g, state)
 		if e != nil {
 			return nil, e
 		}
-		payload, _ := json.Marshal(object{"verifier": verifier, "buyer": r.buyer})
-		_, err = r.DB.ExecContext(ctx, "INSERT INTO engine.challenges(shop,id,kind,digest,payload,expires) VALUES($1,$2,'google',$3,$4,now()+interval '5 minutes')", r.shop, digest(state), digest(nonce), string(payload))
-		return object{"url": target, "state": state}, err
+		payload, _ := json.Marshal(object{"verifier": flow.Verifier, "buyer": r.buyer})
+		_, err = r.DB.ExecContext(ctx, "INSERT INTO engine.challenges(shop,id,kind,digest,payload,expires) VALUES($1,$2,'google',$3,$4,now()+interval '5 minutes')", r.shop, digest(state), flow.NonceHash, string(payload))
+		return object{"url": flow.URL, "state": state}, err
 	case "google-return":
 		var hash, verifier, active string
 		if r.DB.QueryRowContext(ctx, `DELETE FROM engine.challenges WHERE shop=$1 AND id=$2 AND kind='google' AND expires>now() RETURNING digest,payload->>'verifier',payload->>'buyer'`, r.shop, digest(in.State)).Scan(&hash, &verifier, &active) != nil {
@@ -194,7 +211,7 @@ func (r *request) auth(action string) (any, error) {
 		if active != "" && (r.requireBuyer() != nil || active != r.buyer) {
 			return nil, unauthorized
 		}
-		g, e := r.config.Google.Verify(ctx, in.Code, verifier, hash)
+		g, e := auth.Complete(ctx, r.config.Google, in.Code, verifier, hash)
 		if e != nil {
 			return nil, unauthorized
 		}

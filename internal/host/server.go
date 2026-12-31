@@ -4,10 +4,8 @@ package host
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +18,7 @@ import (
 	"time"
 
 	"inshopa.ir/engine/commercepg"
+	"inshopa.ir/engine/core/auth"
 	"inshopa.ir/engine/core/orders"
 	"inshopa.ir/engine/dashboard"
 	"inshopa.ir/engine/providers/googleauth"
@@ -78,7 +77,7 @@ func uuid() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 func id() string               { return rand.Text() }
-func digest(raw string) string { b := sha256.Sum256([]byte(raw)); return hex.EncodeToString(b[:]) }
+func digest(raw string) string { return auth.Digest(raw) }
 func match(a, b string) bool   { return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 func trusted(raw string) bool {
 	u, e := url.Parse(raw)
@@ -254,10 +253,9 @@ func (r *request) requireBuyer() error {
 	return nil
 }
 func (r *request) issue(buyer string) (any, error) {
-	token := id()
-	until := time.Now().UTC().Add(24 * time.Hour)
-	_, e := r.DB.ExecContext(r.Context(), "INSERT INTO engine.sessions (shop,digest,buyer,expires,storefront_link,storefront_host) VALUES ($1,$2,$3,$4,nullif($5,''),nullif($6,''))", r.shop, digest(token), buyer, until, r.linkID(), r.buyerHost())
-	return object{"session": token, "buyer": buyer, "expires": until}, e
+	s := buyerPolicy.NewSession(time.Now())
+	_, e := r.DB.ExecContext(r.Context(), "INSERT INTO engine.sessions (shop,digest,buyer,expires,storefront_link,storefront_host) VALUES ($1,$2,$3,$4,nullif($5,''),nullif($6,''))", r.shop, s.Digest, buyer, s.Expires, r.linkID(), r.buyerHost())
+	return object{"session": s.Token, "buyer": buyer, "expires": s.Expires}, e
 }
 func (s Shop) sms() (*smsir.Client, error) { return smsir.New(s.SMSKey, s.SMSTemplate) }
 func (s *Server) Run(ctx context.Context, addr string) error {
