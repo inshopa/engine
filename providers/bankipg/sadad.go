@@ -77,7 +77,7 @@ func (c Client) sadad(ctx context.Context, path string, input any) (sadadReply, 
 func (c Client) SadadRequest(ctx context.Context, s SadadCredential, p Payment) (string, error) {
 	sign, err := s.sign(fmt.Sprintf("%s;%d;%d", s.TerminalID, p.OrderID, p.Amount))
 	if err != nil {
-		return "", err
+		return "", ErrNotStarted
 	}
 	out, err := c.sadad(ctx, "Request/PaymentRequest", map[string]any{"MerchantId": s.MerchantID, "TerminalId": s.TerminalID, "OrderId": p.OrderID, "Amount": p.Amount, "LocalDateTime": time.Now().Format(time.RFC3339), "ReturnUrl": p.Callback, "SignData": sign})
 	if err != nil {

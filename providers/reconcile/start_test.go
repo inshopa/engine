@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 
 	"inshopa.ir/engine/core/payments"
@@ -41,5 +42,26 @@ func TestRedirect(t *testing.T) {
 	}
 	if dest, form := Redirect("behpardakht", "abc123", "", bankipg.DorsaCredential{}); dest != bankipg.MellatStartURL || form["RefId"] != "abc123" {
 		t.Fatal(dest, form)
+	}
+}
+
+type unexpectedPurchase struct{ calls int }
+
+func (c *unexpectedPurchase) RoundTrip(*http.Request) (*http.Response, error) {
+	c.calls++
+	return nil, context.DeadlineExceeded
+}
+
+func TestBankPreparation(t *testing.T) {
+	start := Start{BankOrder: 123, Amount: 110000, Callback: "https://shop.example/return"}
+	for _, provider := range []string{"sadad", "irankish"} {
+		t.Run(provider, func(t *testing.T) {
+			transport := new(unexpectedPurchase)
+			// Valid order, invalid local credentials. No request can have left the host.
+			result, err := start.Bank(t.Context(), bankipg.Client{Transport: transport}, provider, BankCredentials{})
+			if err != nil || result.State != payments.NotStarted || transport.calls != 0 {
+				t.Fatalf("state=%v calls=%d error=%v", result.State, transport.calls, err)
+			}
+		})
 	}
 }

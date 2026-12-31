@@ -118,7 +118,7 @@ func (c Client) iranKishCall(ctx context.Context, path string, payload any, resu
 func (c Client) IranKishRequest(ctx context.Context, cred IranKishCredential, p Payment) (string, error) {
 	envelope, err := cred.envelope(p.Amount)
 	if err != nil {
-		return "", err
+		return "", ErrNotStarted
 	}
 	request := map[string]any{
 		"terminalId": cred.TerminalID, "acceptorId": cred.AcceptorID, "transactionType": "Purchase",
