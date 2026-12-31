@@ -40,7 +40,9 @@ func (q *Queries) CommerceAdvanceCart(ctx context.Context, arg CommerceAdvanceCa
 }
 
 const CommerceCancelOrder = `-- name: CommerceCancelOrder :exec
-UPDATE orders SET status='cancelled' WHERE id=$1
+WITH closed AS (UPDATE orders SET status='cancelled' WHERE orders.id=$1 RETURNING orders.shop_id,orders.id)
+UPDATE payment_attempts a SET status='failed' FROM closed c
+WHERE (a.shop_id,a.order_id)=(c.shop_id,c.id) AND a.status='initiating'
 `
 
 type CommerceCancelOrderParams struct {
@@ -189,7 +191,9 @@ func (q *Queries) CommerceCreateReservation(ctx context.Context, arg CommerceCre
 }
 
 const CommerceExpireOrder = `-- name: CommerceExpireOrder :exec
-UPDATE orders SET status='expired' WHERE id=$1
+WITH closed AS (UPDATE orders SET status='expired' WHERE orders.id=$1 RETURNING orders.shop_id,orders.id)
+UPDATE payment_attempts a SET status='failed' FROM closed c
+WHERE (a.shop_id,a.order_id)=(c.shop_id,c.id) AND a.status='initiating'
 `
 
 type CommerceExpireOrderParams struct {

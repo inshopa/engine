@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"testing"
 
+	"inshopa.ir/engine/commercepg"
+	"inshopa.ir/engine/core/payments"
 	"inshopa.ir/engine/providers/bankipg"
 	"inshopa.ir/engine/providers/snapppay"
 	"inshopa.ir/engine/providers/torobpay"
@@ -28,6 +31,12 @@ func TestPaymentRecovery(t *testing.T) {
 	for _, name := range []string{"zibal", "zarinpal", "payping", "snapppay", "torobpay", "sadad", "parsian", "pasargad", "irankish", "behpardakht", "digipay", "bale"} {
 		t.Run(name, func(t *testing.T) {
 			g := recoveryGateway(t, name)
+			if name == "parsian" || name == "zibal" {
+				t.Run("rejected_start", func(t *testing.T) {
+					probe := &providerProbe{t: t, name: name, rejectStart: true}
+					testCheckout(t, checkoutCase{provider: name, gateway: g, run: probe.exercise})
+				})
+			}
 			if name != "bale" {
 				t.Run("lost_start", func(t *testing.T) {
 					p := &providerProbe{t: t, name: name, loseStart: true}
@@ -80,13 +89,25 @@ func recoveryGateway(t *testing.T, name string) Gateway {
 type providerProbe struct {
 	t                                *testing.T
 	name, aid, order, state          string
-	loseStart                        bool
+	loseStart, rejectStart           bool
 	starts, verifies, settles, reads int
+	duringStart                      func(string)
 	duplicate                        func()
 }
 
 func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checkout func() (int, object)) {
 	s.paymentTransport = p
+	if p.name == "zibal" {
+		p.duringStart = func(key string) {
+			var claimed bool
+			if err := s.DB.QueryRow("SELECT status='unknown' AND initiated_at IS NOT NULL FROM payment_attempts WHERE shop_id=shop_uuid($1) AND id=$2", shop, key).Scan(&claimed); err != nil || !claimed {
+				t.Fatalf("uncommitted claim %v: %v", claimed, err)
+			}
+			// A second worker enters after the commit while the first is still sending.
+			r := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: s.Config.Shops[shop]}
+			r.pay(key)
+		}
+	}
 	code, out := checkout()
 	want := 200
 	if p.loseStart {
@@ -147,6 +168,15 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		}
 		r.process("payment", p.aid)
 	}
+	if p.rejectStart {
+		check("failed", 0)
+		restart()
+		check("failed", 0)
+		if p.starts != 1 || p.verifies != 0 {
+			t.Fatal("retried rejection", p)
+		}
+		return
+	}
 	if p.loseStart {
 		restart()
 		check("unknown", 0)
@@ -193,6 +223,22 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 	}
 	restart()
 	check("verified", 1)
+	if p.name == "zibal" {
+		r := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: s.Config.Shops[shop]}
+		a, _, err := r.load(p.aid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range []payments.StartResult{{State: payments.Started, Reference: p.track()}, {State: payments.Rejected}} {
+			if err = r.persistStart(a, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = r.persistStart(a, payments.StartResult{State: payments.Started, Reference: "9000"}); !errors.Is(err, commercepg.ErrStartConflict) {
+			t.Fatalf("conflicting late reply: %v", err)
+		}
+		check("verified", 1)
+	}
 	before := p.verifies + p.settles + p.reads
 	callback()
 	callback()
@@ -248,6 +294,17 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 	case "zibal":
 		switch path {
 		case "/v1/request":
+			if f := p.duringStart; f != nil {
+				p.duringStart = nil
+				var in struct{ OrderID string }
+				if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+					return nil, err
+				}
+				f(in.OrderID)
+			}
+			if p.rejectStart {
+				return p.start(`{"result":102}`)
+			}
 			return p.start(`{"result":100,"trackId":` + p.track() + `}`)
 		case "/v1/verify":
 			if p.state == "failed" {
@@ -366,6 +423,9 @@ func (p *providerProbe) bank(req *http.Request) (*http.Response, error) {
 		switch name {
 		case "SalePaymentRequest":
 			p.order = fmt.Sprint(op.Data.Order)
+			if p.rejectStart {
+				return p.start(envelope("<Status>-1</Status>"))
+			}
 			return p.start(envelope("<Token>7123</Token><Status>0</Status>"))
 		case "ConfirmPaymentWithAmount":
 			if p.order != fmt.Sprint(op.Data.Order) {

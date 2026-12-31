@@ -77,7 +77,9 @@ SELECT (count(*)>0 AND bool_and(status='held'))::boolean AS held FROM inventory_
 SELECT shop_id,status FROM orders WHERE id=sqlc.arg(order_id) AND buyer_user_id=sqlc.arg(user_id) FOR UPDATE;
 
 -- name: CommerceCancelOrder :exec
-UPDATE orders SET status='cancelled' WHERE id=sqlc.arg(order_id);
+WITH closed AS (UPDATE orders SET status='cancelled' WHERE orders.id=sqlc.arg(order_id) RETURNING orders.shop_id,orders.id)
+UPDATE payment_attempts a SET status='failed' FROM closed c
+WHERE (a.shop_id,a.order_id)=(c.shop_id,c.id) AND a.status='initiating';
 
 -- name: CommerceLockHeldReservations :many
 SELECT r.id,r.variant_id,r.quantity FROM inventory_reservations r JOIN order_items i ON i.id=r.order_item_id WHERE i.order_id=sqlc.arg(order_id) AND r.status='held' ORDER BY r.variant_id FOR UPDATE OF r;
@@ -123,7 +125,9 @@ UPDATE payment_attempts SET status='failed',provider_reference=sqlc.arg(referenc
 UPDATE payment_attempts SET status='unknown' WHERE id=sqlc.arg(attempt_id);
 
 -- name: CommerceExpireOrder :exec
-UPDATE orders SET status='expired' WHERE id=sqlc.arg(order_id);
+WITH closed AS (UPDATE orders SET status='expired' WHERE orders.id=sqlc.arg(order_id) RETURNING orders.shop_id,orders.id)
+UPDATE payment_attempts a SET status='failed' FROM closed c
+WHERE (a.shop_id,a.order_id)=(c.shop_id,c.id) AND a.status='initiating';
 
 -- name: PaymentMarkVerified :exec
 UPDATE payment_attempts SET status='verified', provider_reference=sqlc.arg(reference), verified_at=now(),

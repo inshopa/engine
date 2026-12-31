@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/core/catalog"
 	"inshopa.ir/engine/core/inventory"
 	"inshopa.ir/engine/core/orders"
@@ -93,11 +94,19 @@ func (r *request) Attempt(ctx context.Context, shop, order, gateway string, amou
 		origin = "https://" + g.Host
 		callback = origin + "/payments/engine/" + g.ID + "/" + aid
 	}
-	e := r.exec(`INSERT INTO payment_attempts(id,shop_id,order_id,gateway_version_id,provider,provider_mode,original_host,expected_amount_irr,idempotency_key,status,bank_order_id,callback_url)
- SELECT $1,shop_id,$3,id,provider,mode,$5,$6,$7,'initiating',CASE WHEN provider IN ('parsian','sadad','pasargad','saman','behpardakht','irankish') THEN nextval('payment_attempt_bank_order_id_seq') END,$8 || CASE WHEN $9 AND provider IN ('torobpay','snapppay') THEN '?provider='||provider ELSE '' END
- FROM gateway_settings WHERE shop_id=$2 AND id=$4 AND enabled`, aid, shop, order, gateway, origin, amount, key, callback, r.buyerGrant != nil)
-	if e != nil {
-		return "", e
+	if shop != r.scope {
+		return "", unauthorized
+	}
+	var provider, mode string
+	if err := r.tx.QueryRowContext(ctx, "SELECT provider,mode FROM gateway_settings WHERE shop_id=$1 AND id=$2 AND enabled AND current FOR SHARE", shop, gateway).Scan(&provider, &mode); err != nil {
+		return "", err
+	}
+	if r.buyerGrant != nil && (provider == "torobpay" || provider == "snapppay") {
+		callback += "?provider=" + provider
+	}
+	err := r.Store.CreateAttempt(ctx, commercepg.Attempt{AttemptID: aid, ShopID: shop, OrderID: order, GatewayID: gateway, Provider: provider, ProviderMode: mode, OriginalHost: origin, CallbackUrl: callback, AmountIrr: amount, IdempotencyKey: key})
+	if err != nil {
+		return "", err
 	}
 	return aid, r.enqueue("payment", aid, time.Now())
 }
