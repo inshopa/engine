@@ -1,77 +1,43 @@
-// Package migrations owns the append-only, host-independent commerce schema.
+// Package migrations owns the shared pre-launch commerce baseline.
 package migrations
 
 import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"embed"
+	_ "embed"
 	"fmt"
-	"io/fs"
-	"strings"
 )
 
-//go:embed *.sql
-var files embed.FS
+//go:embed 001_initial.sql
+var shared string
 
-type Revision struct {
-	ID                int
-	Name, SQL, Digest string
-}
+var digest = fmt.Sprintf("%x", sha256.Sum256([]byte(shared)))
 
-type History []Revision
-
-func All() History {
-	names, err := fs.Glob(files, "*.sql")
-	if err != nil || len(names) == 0 {
-		panic("missing commerce migrations")
-	}
-	revisions := make([]Revision, len(names))
-	for i, name := range names {
-		data, err := files.ReadFile(name)
-		if err != nil || !strings.HasPrefix(name, fmt.Sprintf("%03d_", i+1)) || len(data) == 0 {
-			panic("invalid commerce migration " + name)
-		}
-		revisions[i] = Revision{i + 1, name, string(data), fmt.Sprintf("%x", sha256.Sum256(data))}
-	}
-	return revisions
-}
-
-const Journal = "CREATE TABLE commerce_revisions (version integer PRIMARY KEY, name text NOT NULL UNIQUE, digest text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());\n"
-
-func (r Revision) Record() string {
-	return fmt.Sprintf("INSERT INTO commerce_revisions(version,name,digest) VALUES (%d,'%s','%s');\n", r.ID, strings.ReplaceAll(r.Name, "'", "''"), r.Digest)
+// Baseline is embedded once in each host's initial transaction.
+func Baseline() string {
+	return shared + `
+CREATE TABLE commerce_revisions (
+ version integer PRIMARY KEY,
+ name text NOT NULL UNIQUE,
+ digest text NOT NULL,
+ applied_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO commerce_revisions(version,name,digest) VALUES (1,'001_initial.sql','` + digest + `');
+`
 }
 
 type Reader interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-// Pending rejects gaps, modified revisions and databases newer than this binary.
-func (next History) Pending(ctx context.Context, db Reader) ([]Revision, error) {
-	rows, err := db.QueryContext(ctx, "SELECT version,name,digest FROM commerce_revisions ORDER BY version")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int
-		var name, digest string
-		if err = rows.Scan(&id, &name, &digest); err != nil {
-			return nil, err
-		}
-		if len(next) == 0 || id != next[0].ID || name != next[0].Name || digest != next[0].Digest {
-			return nil, fmt.Errorf("unexpected commerce revision %d (%s)", id, name)
-		}
-		next = next[1:]
-	}
-	return next, rows.Err()
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 func Current(ctx context.Context, db Reader) error {
-	p, e := All().Pending(ctx, db)
-	if e == nil && len(p) > 0 {
-		return fmt.Errorf("pending commerce migration %s", p[0].Name)
+	var ok bool
+	if err := db.QueryRowContext(ctx, `SELECT count(*)=1 AND bool_and(version=1 AND name='001_initial.sql' AND digest=$1) FROM commerce_revisions`, digest).Scan(&ok); err != nil {
+		return err
 	}
-	return e
+	if !ok {
+		return fmt.Errorf("commerce baseline mismatch")
+	}
+	return nil
 }

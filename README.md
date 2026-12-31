@@ -76,7 +76,7 @@ Use `worker` for a separate process with the same configuration.
 
 ## Optional commerce events
 
-Requires the current Engine source with shared migration `002_events.sql`
+Requires the current Engine source with the shared events table in `001_initial.sql`
 and the matching server SDK. Engine 0.4.0 rejects the new setting. Apply
 the database migrations before starting the updated server and worker.
 Omit `events` for local operation with no webhook. To opt in, add this
@@ -169,7 +169,7 @@ credentials under `previousGateways[provider]` while earlier attempts are open.
 
 This source adds a pairing protocol for a customer-hosted storefront and Engine. It requires a matching dashboard release and SDK with `verifyDashboard`. Engine 0.2.0 and SDK 0.5.0 predate this protocol. Unpaired shops make no dashboard calls. The operator keeps the database, object store, buyer sessions, API keys, gateway secrets and worker. Authorized management requests and responses including images pass through Inshopa's web server.
 
-1. Upgrade the migration and API services to the same compatible image. Run the normal Engine migration before the new server starts. Host migration 003 adds pairing, request receipts, upload ownership and audit attribution. Shared commerce history stays unchanged.
+1. Use matching migration and API images. The standalone host baseline includes pairing, request receipts, upload ownership and audit attribution.
 2. Serve Engine behind a public HTTPS origin on port 443. A fixed path prefix is allowed if the proxy strips it before forwarding `/v1`. Serve the verification route below on the shop's verified storefront hostname. Use the same Engine shop as checkout with its separate management credential. An internal Engine origin can differ from its public proxy base.
 3. In the corresponding empty Inshopa shop, select an external storefront. Under **تنظیمات ← سایت اختصاصی**, enter the public Engine base without `/v1` and start pairing. A team member with API-key permission can initiate the request. The owner verifies the code and approves the destination.
 4. Obtain the platform Ed25519 **public** key from the trusted platform operator (32 bytes, unpadded base64url). Export it as `INSHOPA_DASHBOARD_PUBLIC_KEY` in the operator shell. Use the local ID from the first command. Check the displayed platform shop, endpoint and local shop before typing `yes`. Pass the one-time code to the owner privately. Never put the code or challenge on the command line. The challenge expires in ten minutes, with at most five failed verification attempts.
@@ -202,8 +202,7 @@ To revoke on the Engine, run `docker compose run --rm engine dashboard revoke --
 
 ## Built-in storefront on Inshopa
 
-The source after 0.4.0 adds `storefront-v1`. Run Engine host migration 004 with
-the matching binary. Existing dashboard-only connections keep their scope.
+The source after 0.4.0 adds `storefront-v1`. The host baseline includes the required link and session fields. Existing dashboard-only connections keep their scope.
 Choose the built-in storefront in the seller panel and pair from the same
 operator CLI described above. Check that the CLI reports built-in access.
 There is no website proof file for this mode. The server verifies the
@@ -233,6 +232,8 @@ Restore the original instance and pair the same shop again. Do not start a
 second managed catalog or change the destination during pending payments.
 
 ## Database upgrades
+
+**Pre-launch source, 2026-12-31.** Use a fresh database for this baseline. The installer and image versions above describe published releases. Do not point an existing installation at this source if its schema history differs. The runner rejects incompatible history and never resets an operator database. The following upgrade procedure only applies between compatible images.
 
 ### Upgrade an existing Compose installation
 
@@ -274,9 +275,8 @@ images, separate workers or direct binary deployments.
 
 ### Manual migration
 
-The shared SQL source is [commercepg/migrations](commercepg/migrations).
-Append numbered SQL there and regenerate the adapter with sqlc 1.31.1.
-Host identity, jobs, credentials and object storage remain local.
+Edit the [shared baseline](commercepg/migrations/001_initial.sql) for commerce and the [host baseline](internal/database/migrations/001_initial.sql) for standalone identity, jobs, dashboard pairing and host bindings. The runner installs both in one transaction. Rebuild generated queries with sqlc 1.31.1 when affected.
+
 Run these commands using the same database configuration as the service.
 
 ```sh
@@ -286,15 +286,7 @@ engine migrate apply
 engine migrate status
 ```
 
-Status exits nonzero on pending or changed history. Dry-run executes the
-conversion and rolls it back. Stop the previous API and worker before an
-upgrade. The upgrade retains displaced tables in `engine_previous` and maps
-old identifiers per shop. Missing historical information such as media
-metadata, option definitions for multiple variants or incomplete order
-snapshots blocks conversion. Review the reported shop and record, supply
-verified data and rehearse the conversion on an isolated copy. Never edit
-released SQL to bypass these checks. A failed transaction leaves the original
-records authoritative. After commit use a reviewed repair or a verified restore.
+Status exits nonzero on pending or changed history. Dry-run rolls the installation back. Repeated apply against the same baseline preserves existing data. Stop on any mismatch. Keep the existing installation with its matching binary until a separate transition has been planned.
 
 ## Payment configuration
 

@@ -1,11 +1,11 @@
-// Package database manages the private host schema and the embedded commerce history.
+// Package database manages the private host schema and the shared commerce baseline.
 package database
 
 import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"embed"
+	_ "embed"
 	"fmt"
 	"net/url"
 	"strings"
@@ -14,8 +14,8 @@ import (
 	"inshopa.ir/engine/commercepg/migrations"
 )
 
-//go:embed migrations/*.sql
-var files embed.FS
+//go:embed migrations/001_initial.sql
+var host string
 
 func Open(dsn string) (*sql.DB, error) {
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
@@ -53,112 +53,31 @@ func Run(ctx context.Context, db *sql.DB, mode string) error {
 }
 
 func runTx(ctx context.Context, tx *sql.Tx, mode string) error {
-	return runHistory(ctx, tx, mode, migrations.All())
-}
-
-func runHistory(ctx context.Context, tx *sql.Tx, mode string, history migrations.History) error {
-	var e error
-	if _, e = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(1946852121)"); e != nil {
-		return e
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(1946852121); SET LOCAL search_path=engine,pg_catalog"); err != nil {
+		return err
 	}
-	if _, e = tx.ExecContext(ctx, "SET LOCAL search_path=engine,pg_catalog"); e != nil {
-		return e
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT to_regnamespace('engine') IS NOT NULL").Scan(&exists); err != nil {
+		return err
 	}
-	var exists, current bool
-	if e = tx.QueryRowContext(ctx, "SELECT to_regnamespace('engine') IS NOT NULL,to_regclass('engine.host_revisions') IS NOT NULL").Scan(&exists, &current); e != nil {
-		return e
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(host)))
+	if !exists {
+		if mode == "status" {
+			return fmt.Errorf("pending standalone baseline")
+		}
+		if _, err := tx.ExecContext(ctx, "CREATE SCHEMA engine;\n"+migrations.Baseline()+host); err != nil {
+			return fmt.Errorf("install standalone baseline: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO host_revisions(version,digest) VALUES(1,$1)", digest); err != nil {
+			return err
+		}
 	}
-	initSQL, _ := files.ReadFile("migrations/001_initial.sql")
-	host, _ := files.ReadFile("migrations/002_host.sql")
-	legacy, _ := files.ReadFile("migrations/legacy.sql")
-	digest := fmt.Sprintf("%x", sha256.Sum256(append(append(initSQL, host...), legacy...)))
+	var current bool
+	if err := tx.QueryRowContext(ctx, "SELECT count(*)=1 AND bool_and(version=1 AND digest=$1) FROM host_revisions", digest).Scan(&current); err != nil {
+		return fmt.Errorf("check standalone baseline: %w", err)
+	}
 	if !current {
-		if mode == "status" {
-			return fmt.Errorf("pending standalone schema upgrade")
-		}
-		if !exists {
-			// Use only the host-owned tables from the immutable, released initializer.
-			ddl := string(initSQL)
-			ddl = ddl[:strings.Index(ddl, "CREATE TABLE products (")] + ddl[strings.Index(ddl, "CREATE TABLE jobs ("):]
-			if _, e = tx.ExecContext(ctx, ddl); e != nil {
-				return e
-			}
-			if _, e = tx.ExecContext(ctx, "INSERT INTO engine.shops(id,name,settings) VALUES(gen_random_uuid()::text,'Default',jsonb_build_object('initial',true))"); e != nil {
-				return e
-			}
-		} else if e = stage(ctx, tx); e != nil {
-			return fmt.Errorf("validate legacy Engine: %w", e)
-		}
-		if _, e = tx.ExecContext(ctx, migrations.Journal+"CREATE TABLE host_revisions(version integer PRIMARY KEY,digest text NOT NULL)"); e != nil {
-			return e
-		}
-	} else {
-		var ok bool
-		if e = tx.QueryRowContext(ctx, "SELECT count(*) FILTER(WHERE version=2 AND digest=$1)=1 AND bool_and(version IN (2,3,4)) FROM host_revisions", digest).Scan(&ok); e != nil {
-			return e
-		}
-		if !ok {
-			return fmt.Errorf("unknown or changed standalone migration history")
-		}
+		return fmt.Errorf("standalone baseline mismatch: use a fresh database")
 	}
-	pending, e := history.Pending(ctx, tx)
-	if e != nil {
-		return e
-	}
-	for _, r := range pending {
-		if mode == "status" {
-			return fmt.Errorf("pending %s", r.Name)
-		}
-		if current && r.ID == 1 {
-			return fmt.Errorf("missing commerce history")
-		}
-		if _, e = tx.ExecContext(ctx, r.SQL+r.Record()); e != nil {
-			return fmt.Errorf("%s: %w", r.Name, e)
-		}
-		if r.ID == 1 {
-			if _, e = tx.ExecContext(ctx, string(host)); e != nil {
-				return fmt.Errorf("host constraints: %w", e)
-			}
-			if exists {
-				if e = convert(ctx, tx); e != nil {
-					return fmt.Errorf("legacy conversion: %w", e)
-				}
-			}
-			if _, e = tx.ExecContext(ctx, "INSERT INTO host_revisions VALUES(2,$1)", digest); e != nil {
-				return e
-			}
-		}
-	}
-	for version, name := range []string{"003_dashboard", "004_storefront"} {
-		if err := applyHost(ctx, tx, mode, version+3, name); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-func applyHost(ctx context.Context, tx *sql.Tx, mode string, version int, name string) error {
-	ddl, err := files.ReadFile("migrations/" + name + ".sql")
-	if err != nil {
-		return err
-	}
-	var applied string
-	hash := fmt.Sprintf("%x", sha256.Sum256(ddl))
-	err = tx.QueryRowContext(ctx, "SELECT digest FROM host_revisions WHERE version=$1", version).Scan(&applied)
-	if err == sql.ErrNoRows {
-		if mode == "status" {
-			return fmt.Errorf("pending host %s", name)
-		}
-		if _, err = tx.ExecContext(ctx, string(ddl)); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO host_revisions VALUES($2,$1)", hash, version)
-		return err
-	}
-	if err != nil {
-		return err
-	}
-	if applied != hash {
-		return fmt.Errorf("changed host migration %s", name)
-	}
-	return nil
+	return migrations.Current(ctx, tx)
 }
