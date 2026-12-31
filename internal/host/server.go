@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"inshopa.ir/engine/providers/digipay"
 	"io"
 	"log"
 	"net/http"
@@ -83,10 +82,10 @@ type Shop struct {
 	SMSTemplate      int
 }
 type Server struct {
-	digi    digipay.Client
-	DB      *sql.DB
-	Config  Config
-	storage *objects
+	paymentTransport http.RoundTripper
+	DB               *sql.DB
+	Config           Config
+	storage          *objects
 }
 type request struct {
 	grant      *dashboard.Claims

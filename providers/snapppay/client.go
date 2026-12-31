@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"inshopa.ir/engine/core/payments"
 )
 
 var ErrNotStarted = errors.New("SnappPay purchase not issued")
@@ -204,7 +206,7 @@ func (s Session) Start(ctx context.Context, p Purchase) (string, string, error) 
 }
 
 // A successful status, verify or settle response must identify this exact purchase.
-func (s Session) Outcome(ctx context.Context, token, transaction string, allowVerify bool) (string, error) {
+func (s Session) Outcome(ctx context.Context, token, transaction string, allowVerify, inquiryOnly bool) (string, error) {
 	r, e := s.call(ctx, "payment/v1/status", url.Values{"paymentToken": {token}}, nil)
 	if e != nil {
 		return "", e
@@ -213,15 +215,15 @@ func (s Session) Outcome(ctx context.Context, token, transaction string, allowVe
 		return "", invalid
 	}
 	body := map[string]string{"paymentToken": token}
-	switch r.Status {
-	case "SETTLE":
-		return "success", nil
-	case "REVERT", "CANCEL":
+	if r.Status == "CANCEL" {
 		return "failed", nil
-	case "PENDING":
-		if !allowVerify {
-			return "", nil
-		}
+	}
+	switch step := payments.InstallmentStep(r.Status, allowVerify, inquiryOnly); step {
+	case "success", "failed":
+		return step, nil
+	case "wait":
+		return "", nil
+	case "verify":
 		r, e = s.call(ctx, "payment/v1/verify", nil, body)
 		if e != nil {
 			return "", e
@@ -229,7 +231,7 @@ func (s Session) Outcome(ctx context.Context, token, transaction string, allowVe
 		if r.TransactionID != transaction {
 			return "", invalid
 		}
-	case "VERIFY":
+	case "settle":
 	default:
 		return "", invalid
 	}
@@ -241,4 +243,12 @@ func (s Session) Outcome(ctx context.Context, token, transaction string, allowVe
 		return "", invalid
 	}
 	return "success", nil
+}
+
+func TransactionID(attempt string) string { return "S" + strings.ReplaceAll(attempt, "-", "") }
+
+func ValidReturn(form url.Values, attempt string, amount int64) bool {
+	return len(form["transactionId"]) == 1 && form.Get("transactionId") == TransactionID(attempt) &&
+		len(form["amount"]) == 1 && form.Get("amount") == strconv.FormatInt(amount, 10) &&
+		len(form["state"]) == 1 && (form.Get("state") == "OK" || form.Get("state") == "FAILED")
 }

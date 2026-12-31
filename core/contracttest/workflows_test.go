@@ -166,3 +166,22 @@ func TestPaymentExecution(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallmentRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		state                   string
+		callback, refresh, late string
+	}{
+		{"PENDING", "verify", "wait", "wait"},
+		{"VERIFY", "settle", "settle", "wait"},
+		{"SETTLE", "success", "success", "success"},
+		{"REVERT", "failed", "failed", "failed"},
+		{"unrecognized", "invalid", "invalid", "invalid"},
+	} {
+		if payments.InstallmentStep(tc.state, true, false) != tc.callback ||
+			payments.InstallmentStep(tc.state, false, false) != tc.refresh ||
+			payments.InstallmentStep(tc.state, true, true) != tc.late {
+			t.Fatal(tc.state)
+		}
+	}
+}

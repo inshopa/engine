@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -76,7 +75,8 @@ type operation struct {
 	Amount                                                                      int64
 	Return                                                                      url.Values
 	Quote                                                                       orders.Quote `json:"-"`
-	BankOrder                                                                   int64        `json:"-"`
+	InquiryOnly                                                                 bool         `json:"-"`
+	BankOrder, MellatReceipt                                                    int64        `json:"-"`
 }
 type result struct {
 	Reference, URL, Outcome, OperationID string
@@ -95,7 +95,7 @@ func (g Gateway) custom(ctx context.Context, in operation) (result, error) {
 	}
 	return out, nil
 }
-func (g Gateway) call(ctx context.Context, a operation, digi digipay.Client) (result, error) {
+func (g Gateway) call(ctx context.Context, a operation, transport http.RoundTripper) (result, error) {
 	if g.Endpoint != "" {
 		return g.custom(ctx, a)
 	}
@@ -107,7 +107,7 @@ func (g Gateway) call(ctx context.Context, a operation, digi digipay.Client) (re
 	var err error
 	switch a.Provider {
 	case "zibal":
-		c, e := zibal.New(zibal.Config{Sandbox: g.Sandbox})
+		c, e := zibal.New(zibal.Config{Transport: transport, Sandbox: g.Sandbox})
 		if e != nil {
 			return out, e
 		}
@@ -138,7 +138,7 @@ func (g Gateway) call(ctx context.Context, a operation, digi digipay.Client) (re
 			out.Outcome = reconcile.Zibal(expected, x)
 		}
 	case "zarinpal":
-		c := zarinpal.New(g.Sandbox)
+		c := zarinpal.NewWithTransport(g.Sandbox, transport)
 		if start {
 			x, e := c.Request(ctx, g.Merchant, a.Amount, a.Callback, a.Attempt)
 			if e != nil || x.Code != 100 {
@@ -150,7 +150,7 @@ func (g Gateway) call(ctx context.Context, a operation, digi digipay.Client) (re
 			out.Outcome, err = reconcile.Zarinpal(ctx, c, g.Merchant, ref, a.Amount)
 		}
 	case "payping":
-		c := payping.Client{}
+		c := payping.Client{Transport: transport}
 		if start {
 			out.Reference, _, err = c.Request(ctx, g.Merchant, a.Amount, a.Callback, a.Attempt, phone, q.Destination.FullName)
 			out.URL = payping.StartURL(out.Reference)
@@ -158,11 +158,11 @@ func (g Gateway) call(ctx context.Context, a operation, digi digipay.Client) (re
 			out.Outcome, err = reconcile.Payping(ctx, c, g.Merchant, ref, a.Attempt, a.Amount, 0)
 		}
 	case "snapppay":
-		s, e := (snapppay.Client{}).Login(ctx, snapppay.ServiceURL(g.BaseURL), g.Snapp)
+		s, e := (snapppay.Client{Transport: transport}).Login(ctx, snapppay.ServiceURL(g.BaseURL), g.Snapp)
 		if e != nil {
 			return out, e
 		}
-		txn := "S" + strings.ReplaceAll(a.Attempt, "-", "")
+		txn := snapppay.TransactionID(a.Attempt)
 		if start {
 			offer, e := s.Eligible(ctx, a.Amount)
 			if e != nil {
@@ -177,11 +177,11 @@ func (g Gateway) call(ctx context.Context, a operation, digi digipay.Client) (re
 			}
 			out.Reference, out.URL, err = s.Start(ctx, snapppay.Purchase{Amount: a.Amount, Mobile: q.Phone, ReturnURL: a.Callback, TransactionID: txn, Methods: []string{"INSTALLMENT"}, Carts: []snapppay.Cart{cart}})
 		} else {
-			valid := a.Return.Get("transactionId") == txn && a.Return.Get("amount") == fmt.Sprint(a.Amount) && a.Return.Get("state") == "OK"
-			out.Outcome, err = s.Outcome(ctx, ref, txn, valid)
+			valid := snapppay.ValidReturn(a.Return, a.Attempt, a.Amount) && a.Return.Get("state") == "OK"
+			out.Outcome, err = s.Outcome(ctx, ref, txn, valid, a.InquiryOnly)
 		}
 	case "torobpay":
-		c := torobpay.Client{}
+		c := torobpay.Client{Transport: transport}
 		if start {
 			cart := torobpay.Cart{ID: a.Order, Total: q.Total, Shipping: q.Shipping, ShippingIncluded: q.Shipping > 0}
 			origin, _, _ := strings.Cut(a.Callback, "/return/")
@@ -192,10 +192,10 @@ func (g Gateway) call(ctx context.Context, a operation, digi digipay.Client) (re
 			d := q.Destination
 			out.Reference, out.URL, err = c.Start(ctx, g.Torob, torobpay.Purchase{Amount: a.Amount, TransactionID: a.Attempt, Method: "INSTALLMENT", ReturnURL: a.Callback, CartList: []torobpay.Cart{cart}, Mobile: q.Phone, RegisteredPhone: q.Phone, Name: d.FullName, Province: d.ProvinceID, City: d.CityID, Address: d.Address, PostalCode: d.PostalCode})
 		} else {
-			out.Outcome, err = c.Outcome(ctx, g.Torob, ref, a.Amount)
+			out.Outcome, err = c.Outcome(ctx, g.Torob, ref, a.Amount, a.InquiryOnly)
 		}
 	case "digipay":
-		c := digi
+		c := digipay.Client{Transport: transport}
 		if start {
 			var items []digipay.Item
 			for _, x := range q.Items {
@@ -219,13 +219,12 @@ func (g Gateway) call(ctx context.Context, a operation, digi digipay.Client) (re
 	case "saman":
 		out.Reference = "mock-" + a.Attempt
 	default:
-		return g.bank(ctx, a, phone)
+		return g.bank(ctx, a, phone, bankipg.Client{Transport: transport})
 	}
 	return out, err
 }
 
-func (g Gateway) bank(ctx context.Context, a operation, phone string) (result, error) {
-	c := bankipg.Client{}
+func (g Gateway) bank(ctx context.Context, a operation, phone string, c bankipg.Client) (result, error) {
 	p, bindErr := reconcile.BankInstruction(a.BankOrder, a.Amount, a.Callback)
 	if bindErr != nil {
 		return result{}, bindErr
@@ -268,15 +267,10 @@ func (g Gateway) bank(ctx context.Context, a operation, phone string) (result, e
 	case "irankish":
 		out.Outcome, err = c.IranKishOutcome(ctx, g.IranKish, p, a.Reference)
 	case "behpardakht":
-		f := a.Return
-		n, e := strconv.ParseInt(f.Get("SaleReferenceId"), 10, 64)
-		if e != nil || n <= 0 || f.Get("ResCode") != "0" || f.Get("SaleOrderId") != fmt.Sprint(p.OrderID) || f.Get("RefId") != a.Reference {
+		if a.MellatReceipt <= 0 {
 			return out, nil
 		}
-		ok, err = c.MellatVerify(ctx, g.Mellat, p.OrderID, n)
-		if ok && err == nil {
-			ok, err = c.MellatSettle(ctx, g.Mellat, p.OrderID, n)
-		}
+		ok, err = c.MellatSettle(ctx, g.Mellat, p.OrderID, a.MellatReceipt)
 	default:
 		return out, invalid
 	}

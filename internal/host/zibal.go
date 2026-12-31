@@ -36,7 +36,7 @@ func (r *request) zibalReference(a operation, status string, form url.Values, ma
 	if !ok || a.Provider != "zibal" || g.Endpoint != "" {
 		return invalid
 	}
-	c, e := zibal.New(zibal.Config{Sandbox: g.Sandbox})
+	c, e := zibal.New(zibal.Config{Transport: r.paymentTransport, Sandbox: g.Sandbox})
 	if e != nil {
 		return e
 	}
@@ -58,5 +58,7 @@ func (r *request) zibalReference(a operation, status string, form url.Values, ma
 }
 func (r *request) wakePayment(key string) error {
 	return r.exec(`INSERT INTO engine.jobs(shop,id,kind,payload,due) VALUES($1,$2,'payment',jsonb_build_object('key',$3::text),now())
- ON CONFLICT(shop,id) DO UPDATE SET tries=engine.jobs.tries+1,due=now()`, r.shop, "payment-"+key, key)
+ ON CONFLICT(shop,id) DO UPDATE SET
+ due=CASE WHEN jobs.payload ? 'running' THEN jobs.due ELSE now() END,
+ payload=CASE WHEN jobs.payload ? 'running' THEN jobs.payload || '{"wake":true}'::jsonb ELSE jobs.payload END`, r.shop, "payment-"+key, key)
 }

@@ -36,11 +36,15 @@ type Client struct {
 }
 
 func New(sandbox bool) *Client {
+	return NewWithTransport(sandbox, nil)
+}
+func NewWithTransport(sandbox bool, transport http.RoundTripper) *Client {
 	origin := liveOrigin
 	if sandbox {
 		origin = sandboxOrigin
 	}
 	return &Client{origin: origin, sandbox: sandbox, http: &http.Client{
+		Transport:     transport,
 		Timeout:       10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}

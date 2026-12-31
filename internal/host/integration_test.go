@@ -22,11 +22,22 @@ import (
 	"inshopa.ir/engine/management/contracttest"
 )
 
-func TestStandalone(t *testing.T)           { testCheckout(t, false, false, false) }
-func TestDashboardCheckout(t *testing.T)    { testCheckout(t, true, false, false) }
-func TestRetryAmountAdmission(t *testing.T) { testCheckout(t, false, true, false) }
-func TestDigiRecovery(t *testing.T)         { testCheckout(t, false, false, true) }
-func testCheckout(t *testing.T, delegated, retryCase, digiCase bool) {
+func TestStandalone(t *testing.T)           { testCheckout(t, checkoutCase{}) }
+func TestDashboardCheckout(t *testing.T)    { testCheckout(t, checkoutCase{dashboard: true}) }
+func TestRetryAmountAdmission(t *testing.T) { testCheckout(t, checkoutCase{retry: true}) }
+func TestDigiRecovery(t *testing.T) {
+	testCheckout(t, checkoutCase{provider: "digipay", gateway: testDigiGateway(), run: testDigi})
+}
+
+type checkoutCase struct {
+	dashboard, retry bool
+	provider         string
+	gateway          Gateway
+	run              func(*testing.T, *Server, string, string, func() (int, object))
+}
+
+func testCheckout(t *testing.T, tc checkoutCase) {
+	delegated, retryCase := tc.dashboard, tc.retry
 	dsn := os.Getenv("ENGINE_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("requires isolated inshopa_engine_test")
@@ -51,7 +62,7 @@ func testCheckout(t *testing.T, delegated, retryCase, digiCase bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var starts, inquiries atomic.Int32
+	var starts, inquiries, refunds, refundChecks atomic.Int32
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var op operation
@@ -63,6 +74,17 @@ func testCheckout(t *testing.T, delegated, retryCase, digiCase bool) {
 			starts.Add(1)
 			w.WriteHeader(503)
 			return
+		}
+		if op.Operation == "refund" || op.Operation == "refund-inquiry" {
+			if op.OperationID != "refund:refund1" || op.Amount != 11000 {
+				t.Error("wrong refund identity")
+			}
+			if op.Operation == "refund" {
+				refunds.Add(1)
+				w.WriteHeader(503)
+				return
+			}
+			refundChecks.Add(1)
 		}
 		outcome := "success"
 		if !delegated && op.Operation == "inquiry" {
@@ -82,10 +104,14 @@ func testCheckout(t *testing.T, delegated, retryCase, digiCase bool) {
 	if retryCase {
 		cfg.Shops[shop].Gateways["payping"] = Gateway{Merchant: id()}
 	}
-	if digiCase {
-		cfg.Shops[shop].Gateways["digipay"] = testDigiGateway()
+	if tc.provider != "" {
+		cfg.PublicURL = "https://test.example"
+		cfg.Shops[shop].Gateways[tc.provider] = tc.gateway
 	}
 	storage := os.Getenv("ENGINE_TEST_S3")
+	if tc.run != nil {
+		storage = ""
+	}
 	if storage != "" {
 		cfg.Storage = Storage{Endpoint: storage, Region: "us-east-1", Bucket: "enginetest", AccessKey: id(), SecretKey: id()}
 		if os.Getenv("TEST_S3_ACCESS_KEY") != "" {
@@ -192,39 +218,41 @@ func testCheckout(t *testing.T, delegated, retryCase, digiCase bool) {
 		s.Config.Shops[shop] = before
 
 	}
-	// Seed only the delivery boundary. Verification, linking, password hashing
-	// and all sessions run through the same HTTP handlers as a shop.
-	phone := "+989120001122"
-	otp := func(token string) object {
-		t.Helper()
-		code := "432987"
-		if _, e := db.Exec("INSERT INTO engine.challenges(shop,id,kind,digest,payload,expires) VALUES($1,$2,'sms',$3,'{}',now()+interval '1 minute')", shop, digest(phone), mac(key, phone+code)); e != nil {
-			t.Fatal(e)
+	if tc.run == nil {
+		// Seed only the delivery boundary. Verification, linking, password hashing
+		// and all sessions run through the same HTTP handlers as a shop.
+		phone := "+989120001122"
+		otp := func(token string) object {
+			t.Helper()
+			code := "432987"
+			if _, e := db.Exec("INSERT INTO engine.challenges(shop,id,kind,digest,payload,expires) VALUES($1,$2,'sms',$3,'{}',now()+interval '1 minute')", shop, digest(phone), mac(key, phone+code)); e != nil {
+				t.Fatal(e)
+			}
+			v := ok("verify", token, object{"phone": phone, "code": code})
+			if status, _ := call("verify", "", object{"phone": phone, "code": code}); status != 401 {
+				t.Fatal("OTP reuse")
+			}
+			return v
 		}
-		v := ok("verify", token, object{"phone": phone, "code": code})
-		if status, _ := call("verify", "", object{"phone": phone, "code": code}); status != 401 {
-			t.Fatal("OTP reuse")
+		unverified := ok("identity", "", object{"identity": claims{Issuer: "example", Subject: id()}})
+		session := unverified["session"].(string)
+		if status, _ := visit("POST", cart+"/checkout", session, "no-phone", object{"payment_method": "custom", "quote_id": "q"}); status != 403 {
+			t.Fatal("unverified checkout", status)
 		}
-		return v
-	}
-	unverified := ok("identity", "", object{"identity": claims{Issuer: "example", Subject: id()}})
-	session := unverified["session"].(string)
-	if status, _ := visit("POST", cart+"/checkout", session, "no-phone", object{"payment_method": "custom", "quote_id": "q"}); status != 403 {
-		t.Fatal("unverified checkout", status)
-	}
-	linked := otp(session)
-	if linked["buyer"] != unverified["buyer"] {
-		t.Fatal("link created a duplicate")
-	}
-	pass := id()
-	ok("password", linked["session"].(string), object{"password": pass})
-	if otp("")["buyer"] != linked["buyer"] || ok("login", "", object{"phone": phone, "password": pass})["buyer"] != linked["buyer"] {
-		t.Fatal("password or identity lost")
-	}
-	if code, _ := call("identity", "", object{"identity": claims{Issuer: "different", Subject: id()}}); code != 401 {
-		t.Fatal("issuer accepted")
-	}
+		linked := otp(session)
+		if linked["buyer"] != unverified["buyer"] {
+			t.Fatal("link created a duplicate")
+		}
+		pass := id()
+		ok("password", linked["session"].(string), object{"password": pass})
+		if otp("")["buyer"] != linked["buyer"] || ok("login", "", object{"phone": phone, "password": pass})["buyer"] != linked["buyer"] {
+			t.Fatal("password or identity lost")
+		}
+		if code, _ := call("identity", "", object{"identity": claims{Issuer: "different", Subject: id()}}); code != 401 {
+			t.Fatal("issuer accepted")
+		}
 
+	}
 	if retryCase {
 		put(10001)
 	} else {
@@ -244,7 +272,7 @@ func testCheckout(t *testing.T, delegated, retryCase, digiCase bool) {
 		}
 		quotes = append(quotes, quote(session, dest))
 	}
-	if !delegated && !retryCase {
+	if !delegated && !retryCase && tc.run == nil {
 		t.Run("buyer session isolation", func(t *testing.T) {
 			for _, token := range []string{key, cfg.Shops[shop].StorefrontKey} {
 				if status, _ := visit("GET", cart, token, "", nil); status != 401 {
@@ -299,9 +327,9 @@ func testCheckout(t *testing.T, delegated, retryCase, digiCase bool) {
 			}
 		})
 	}
-	if digiCase {
-		testDigi(t, s, shop, key, func() (int, object) {
-			return visit("POST", cart+"/checkout", sessions[0], "digi-order", object{"quote_id": quotes[0], "payment_method": "digipay"})
+	if tc.run != nil {
+		tc.run(t, s, shop, key, func() (int, object) {
+			return visit("POST", cart+"/checkout", sessions[0], "recovery-order", object{"quote_id": quotes[0], "payment_method": tc.provider})
 		})
 		return
 	}
@@ -542,6 +570,12 @@ func testCheckout(t *testing.T, delegated, retryCase, digiCase bool) {
 		t.Fatal("reservation ignored")
 	}
 	run("refund", "refund1")
+	checkRefund(0)
+	run("refund", "refund1")
+	run("refund", "refund1")
+	if refunds.Load() != 1 || refundChecks.Load() != 1 {
+		t.Fatal("refund replay", refunds.Load(), refundChecks.Load())
+	}
 	checkRefund(1)
 	if v := ok("refund-status", "", object{"key": "refund1"}); v["status"] != "success" {
 		t.Fatal("refund", v)

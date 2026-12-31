@@ -55,6 +55,7 @@ const (
 )
 
 type Config struct {
+	Transport http.RoundTripper
 	// Sandbox must be explicit. Sandbox clients accept only merchant "zibal";
 	// ordinary clients reject that shared test merchant.
 	Sandbox bool
@@ -80,15 +81,18 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Timeout < 0 || cfg.Timeout > 20*time.Second {
 		return nil, ErrConfiguration
 	}
-	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          10,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: 5 * time.Second,
-		ExpectContinueTimeout: time.Second,
+	transport := cfg.Transport
+	if transport == nil {
+		transport = &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          10,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   5 * time.Second,
+			ResponseHeaderTimeout: 5 * time.Second,
+			ExpectContinueTimeout: time.Second,
+		}
 	}
 	return &Client{
 		endpoint: Endpoint, timeout: cfg.Timeout, sandbox: cfg.Sandbox,

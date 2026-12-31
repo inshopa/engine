@@ -17,6 +17,9 @@ import (
 	"github.com/lib/pq"
 	"inshopa.ir/engine/core/payments"
 	"inshopa.ir/engine/providers/bale"
+	"inshopa.ir/engine/providers/bankipg"
+	"inshopa.ir/engine/providers/digipay"
+	"inshopa.ir/engine/providers/snapppay"
 )
 
 func (r *request) enqueue(kind, key string, due time.Time) error {
@@ -95,7 +98,7 @@ func (r *request) process(kind, key string) {
 	r.Request = r.WithContext(ctx)
 	job := kind + "-" + key
 	var tries int
-	if r.DB.QueryRowContext(ctx, "UPDATE engine.jobs SET tries=tries+1,due=now()+interval '60 seconds' WHERE shop=$1 AND id=$2 AND due<=now() RETURNING tries", r.shop, job).Scan(&tries) != nil {
+	if r.DB.QueryRowContext(ctx, `UPDATE engine.jobs SET tries=tries+1,payload=(payload-'wake') || '{"running":true}'::jsonb,due=now()+interval '60 seconds' WHERE shop=$1 AND id=$2 AND due<=now() RETURNING tries`, r.shop, job).Scan(&tries) != nil {
 		return
 	}
 	done := false
@@ -116,18 +119,26 @@ func (r *request) process(kind, key string) {
 	case "cancel":
 		done = r.cancelGateway(key)
 	}
+	// A callback records a wake-up without breaking a live lease. Consume
+	// it after the provider call, including when a late receipt raced a stop.
 	if done {
-		r.DB.ExecContext(ctx, "DELETE FROM engine.jobs WHERE shop=$1 AND id=$2 AND tries=$3", r.shop, job, tries)
-	} else {
-		r.DB.ExecContext(ctx, "UPDATE engine.jobs SET due=now()+make_interval(secs=>$4) WHERE shop=$1 AND id=$2 AND tries=$3 AND due>now()", r.shop, job, tries, payments.RetryDelay(tries, 256*time.Second).Seconds())
+		result, err := r.DB.ExecContext(ctx, `DELETE FROM engine.jobs WHERE shop=$1 AND id=$2 AND tries=$3 AND NOT payload ? 'wake'`, r.shop, job, tries)
+		if err != nil {
+			return
+		}
+		if n, _ := result.RowsAffected(); n == 1 {
+			return
+		}
 	}
+	r.DB.ExecContext(ctx, `UPDATE engine.jobs SET due=CASE WHEN payload ? 'wake' THEN now() ELSE now()+make_interval(secs=>$4) END,
+ payload=payload-'running'-'wake' WHERE shop=$1 AND id=$2 AND tries=$3`, r.shop, job, tries, payments.RetryDelay(tries, 256*time.Second).Seconds())
 }
 func (r *request) load(key string) (operation, string, error) {
 	a := operation{Attempt: key, Shop: r.shop}
 	var raw, details []byte
 	var status, fingerprint string
-	e := r.DB.QueryRowContext(r.Context(), `SELECT a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),o.total_irr,o.quote_snapshot,a.details,g.fingerprint,a.callback_url,coalesce(a.bank_order_id,0)
- FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &raw, &details, &fingerprint, &a.Callback, &a.BankOrder)
+	e := r.DB.QueryRowContext(r.Context(), `SELECT a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),o.total_irr,o.quote_snapshot,a.details,g.fingerprint,a.callback_url,coalesce(a.bank_order_id,0),coalesce(a.mellat_sale_reference_id,0)
+ FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &raw, &details, &fingerprint, &a.Callback, &a.BankOrder, &a.MellatReceipt)
 	if e != nil {
 		return a, status, e
 	}
@@ -156,7 +167,7 @@ func (r *request) load(key string) (operation, string, error) {
 func (a operation) work(status string, g Gateway) payments.PaymentWork {
 	canInquire := g.Inquiry
 	if g.Endpoint == "" {
-		canInquire = status != "unknown" && payments.CanPoll(a.Provider, a.Reference != "", a.Return.Get("SaleReferenceId") != "")
+		canInquire = status != "unknown" && payments.CanPoll(a.Provider, a.Reference != "", a.MellatReceipt > 0)
 	}
 	return payments.PaymentWork{Status: status, HasCallback: len(a.Return) > 0, BoundReference: a.Reference != "", CanInquire: canInquire}
 }
@@ -192,7 +203,29 @@ func (r *request) pay(key string) bool {
 func (r *request) executePayment(key, status string, g Gateway, a operation) bool {
 	ctx := r.Context()
 	a.OperationID = key
-	v, e := g.call(ctx, a, r.digi)
+	a.InquiryOnly = status == "failed"
+	if a.Provider == "behpardakht" && g.Endpoint == "" && a.Operation != "start" && a.MellatReceipt == 0 {
+		receipt, valid := reconcile.MellatReceipt(a.Return, a.BankOrder, a.Reference, 0)
+		if !valid {
+			return false
+		}
+		ok, err := (bankipg.Client{Transport: r.paymentTransport}).MellatVerify(ctx, g.Mellat, a.BankOrder, receipt)
+		if err != nil || !ok {
+			return false
+		}
+		// Commit independently before Settle. A lost settlement reply must
+		// resume from this receipt without verifying the payment again.
+		res, err := r.DB.ExecContext(ctx, `UPDATE engine.payment_attempts SET mellat_sale_reference_id=$3
+ WHERE shop_id=shop_uuid($1) AND id=$2 AND provider_mode='behpardakht' AND status='pending' AND mellat_sale_reference_id IS NULL`, r.shop, key, receipt)
+		if err != nil {
+			return false
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return false
+		}
+		a.MellatReceipt = receipt
+	}
+	v, e := g.call(ctx, a, r.paymentTransport)
 	if e != nil {
 		return false
 	}
@@ -261,6 +294,16 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
+	if a.Provider == "behpardakht" && r.config.Gateways[a.Provider].Endpoint == "" {
+		if _, valid := reconcile.MellatReceipt(req.Form, a.BankOrder, a.Reference, a.MellatReceipt); !valid {
+			respond(w, nil, invalid)
+			return
+		}
+	}
+	if a.Provider == "snapppay" && r.config.Gateways[a.Provider].Endpoint == "" && !snapppay.ValidReturn(req.Form, key, a.Amount) {
+		respond(w, nil, invalid)
+		return
+	}
 	if a.Provider == "digipay" && r.config.Gateways[a.Provider].Endpoint == "" {
 		if _, valid := reconcile.DigiTracking(req.Form, key, a.Amount); !valid {
 			respond(w, nil, invalid)
@@ -284,7 +327,7 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 		if e := r.exec(`UPDATE engine.payment_attempts SET details=jsonb_set(details,'{return}',$3::jsonb) WHERE shop_id=shop_uuid($1) AND id=$2 AND status='pending'`, shop, key, string(data)); e != nil {
 			return e
 		}
-		return r.exec("UPDATE engine.jobs SET due=now() WHERE shop=$1 AND id=$2", shop, "payment-"+key)
+		return r.wakePayment(key)
 	})
 	if e == nil {
 		r.process("payment", key)
@@ -316,7 +359,7 @@ func (s *Server) bale(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	req.Body = http.MaxBytesReader(w, req.Body, 4096)
-	r := &request{Server: s, Request: req, shop: shop}
+	r := &request{Server: s, Request: req, shop: shop, config: s.Config.Shops[shop]}
 	a, status, e := r.load(key)
 	var in struct {
 		Payload, Receipt, Currency string
@@ -527,5 +570,5 @@ func (r *request) deliverDigi(key string) bool {
 		return false
 	}
 	rows, err := commercepg.New(r.DB).Items(r.Context(), a.Order)
-	return err == nil && reconcile.DeliverDigi(r.Context(), r.digi, g.Digi, a.Order, a.Reference, date, rows) == nil
+	return err == nil && reconcile.DeliverDigi(r.Context(), digipay.Client{Transport: r.paymentTransport}, g.Digi, a.Order, a.Reference, date, rows) == nil
 }

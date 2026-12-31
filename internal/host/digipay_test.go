@@ -11,9 +11,9 @@ import (
 	"testing"
 )
 
-type digiTransport func(*http.Request) (*http.Response, error)
+type paymentTransport func(*http.Request) (*http.Response, error)
 
-func (f digiTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+func (f paymentTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 func testDigiGateway() Gateway {
 	return Gateway{Digi: digipay.Credentials{ClientID: "test", ClientSecret: "private", Username: "test", Password: "test"}}
 }
@@ -23,7 +23,7 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 	var aid, oid string
 	starts, verifies, deliveries := 0, 0, 0
 	var first string
-	s.digi.Transport = digiTransport(func(req *http.Request) (*http.Response, error) {
+	s.paymentTransport = paymentTransport(func(req *http.Request) (*http.Response, error) {
 		response := `{"result":{"status":0}}`
 		switch req.URL.Path {
 		case "/digipay/api/oauth/token":

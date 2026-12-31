@@ -49,3 +49,17 @@ func DeliverDigi(ctx context.Context, c digipay.Client, cred digipay.Credentials
 	}
 	return c.Deliver(ctx, cred, order, reference, date, products)
 }
+
+// MellatReceipt parses a candidate bound to this attempt. Only the provider
+// can authenticate it. A saved receipt must never be replaced on replay.
+func MellatReceipt(form url.Values, order int64, token string, saved int64) (int64, bool) {
+	for _, field := range []string{"RefId", "ResCode", "SaleOrderId", "SaleReferenceId"} {
+		if len(form[field]) != 1 {
+			return 0, false
+		}
+	}
+	raw := form.Get("SaleReferenceId")
+	receipt, err := strconv.ParseInt(raw, 10, 64)
+	return receipt, err == nil && receipt > 0 && strconv.FormatInt(receipt, 10) == raw &&
+		(saved == 0 || saved == receipt) && form.Get("ResCode") == "0" && order > 0 && form.Get("SaleOrderId") == strconv.FormatInt(order, 10) && token != "" && form.Get("RefId") == token
+}

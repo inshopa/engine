@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"inshopa.ir/engine/core/payments"
 )
 
 const base = "https://cpg.torobpay.com/api/online/"
@@ -192,7 +194,7 @@ func (c Client) Start(ctx context.Context, cred Credentials, p Purchase) (token,
 
 // Inspect the original authenticated token before advancing a transaction. After a
 // lost settle response the next inspection can recover the settled purchase.
-func (c Client) Outcome(ctx context.Context, cred Credentials, token string, amount int64) (string, error) {
+func (c Client) Outcome(ctx context.Context, cred Credentials, token string, amount int64, inquiryOnly bool) (string, error) {
 	s, e := c.login(ctx, cred)
 	if e != nil {
 		return "", e
@@ -208,18 +210,18 @@ func (c Client) Outcome(ctx context.Context, cred Credentials, token string, amo
 		}
 	}
 	body := map[string]string{"paymentToken": token}
-	switch strings.ToUpper(state.Status) {
-	case "SETTLE":
-		return "success", nil
-	case "REVERT":
-		return "failed", nil
-	case "PENDING":
+	switch step := payments.InstallmentStep(strings.ToUpper(state.Status), true, inquiryOnly); step {
+	case "success", "failed":
+		return step, nil
+	case "wait":
+		return "", nil
+	case "verify":
 		if _, e = s.call(ctx, "payment/v1/verify", nil, body); errors.Is(e, ErrRejected) {
 			return "", nil
 		} else if e != nil {
 			return "", e
 		}
-	case "VERIFY":
+	case "settle":
 	default:
 		return "", errResponse
 	}

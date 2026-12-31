@@ -111,3 +111,25 @@ func RunPayment(w PaymentWork) (bool, error) {
 		return w.Reconcile(op)
 	}
 }
+
+// InstallmentStep uses the provider's current state, not the last response
+// seen by a worker. A failed local attempt may only observe a late settlement.
+func InstallmentStep(remote string, allowVerify, inquiryOnly bool) string {
+	switch remote {
+	case "SETTLE":
+		return "success"
+	case "REVERT":
+		return "failed"
+	case "VERIFY":
+		if !inquiryOnly {
+			return "settle"
+		}
+	case "PENDING":
+		if allowVerify && !inquiryOnly {
+			return "verify"
+		}
+	default:
+		return "invalid"
+	}
+	return "wait"
+}
