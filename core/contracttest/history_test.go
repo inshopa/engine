@@ -63,7 +63,12 @@ func (retry) FindRetryAttempt(context.Context, orders.FindRetryAttemptInput) (or
 func (retry) LastAttemptProvider(context.Context, orders.LastAttemptProviderInput) (string, error) {
 	return "provider", nil
 }
-func (retry) RetryGateway(context.Context, string, string) (string, error) { return "gateway", nil }
+func (retry) Gateway(_ context.Context, shop, method string, amount int64) (string, error) {
+	if shop != "s" || method != "provider" || amount != 125 {
+		return "", orders.ErrAccess
+	}
+	return "gateway", nil
+}
 func (r retry) HasUnfailedAttempt(context.Context, orders.HasUnfailedAttemptInput) (bool, error) {
 	return r.unresolved, nil
 }

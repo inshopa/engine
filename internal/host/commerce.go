@@ -9,6 +9,7 @@ import (
 	"inshopa.ir/engine/core/catalog"
 	"inshopa.ir/engine/core/inventory"
 	"inshopa.ir/engine/core/orders"
+	"inshopa.ir/engine/providers/reconcile"
 )
 
 func (r *request) City(province, city string) bool {
@@ -72,7 +73,13 @@ func (r *request) Gateway(ctx context.Context, shop, provider string, amount int
 	if err == sql.ErrNoRows {
 		return "", problem(409, "GATEWAY_NOT_READY", "errors.gateway_not_ready")
 	}
-	return gateway, err
+	if err != nil {
+		return "", err
+	}
+	if !r.acceptsAmount(provider, amount) {
+		return "", problem(422, "PAYMENT_AMOUNT_UNSUPPORTED", "errors.payment_amount_unsupported")
+	}
+	return gateway, nil
 }
 
 func (r *request) Attempt(ctx context.Context, shop, order, gateway string, amount int64, key string) (string, error) {
@@ -95,10 +102,6 @@ func (r *request) Attempt(ctx context.Context, shop, order, gateway string, amou
 	return aid, r.enqueue("payment", aid, time.Now())
 }
 
-func (r *request) RetryGateway(ctx context.Context, shop, method string) (string, error) {
-	return r.Gateway(ctx, shop, method, 0)
-}
-
 func (r *request) CancelOrder(ctx context.Context, in orders.CancelOrderInput) error {
 	if err := r.Store.CancelOrder(ctx, in); err != nil {
 		return err
@@ -112,4 +115,8 @@ func (r *request) CancelOrder(ctx context.Context, in orders.CancelOrderInput) e
 		return r.enqueue("cancel", id, time.Now())
 	}
 	return nil
+}
+
+func (r *request) acceptsAmount(name string, amount int64) bool {
+	return r.config.Gateways[name].Endpoint != "" || reconcile.AcceptsAmount(name, amount)
 }

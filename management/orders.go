@@ -2,10 +2,40 @@ package management
 
 import (
 	"encoding/json"
+	"net/http"
+	"strconv"
+
 	"inshopa.ir/engine/core/orders"
 )
 
-func OrderList(rows []orders.Summary) []any {
+// ListPage normalizes the lenient list parameters used by both hosts.
+// Catalog and refund endpoints have separate pagination contracts.
+func ListPage(r *http.Request) (int, int) {
+	limit, e := strconv.Atoi(r.URL.Query().Get("limit"))
+	if e != nil || limit < 1 {
+		limit = 25
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	offset, e := strconv.Atoi(r.URL.Query().Get("offset"))
+	if e != nil || offset < 0 {
+		offset = 0
+	}
+	return limit, offset
+}
+
+// ListOrders preserves the caller's authorized shop and buyer scope.
+func ListOrders(r *http.Request, read orders.Reader, scope orders.Scope) (map[string]any, error) {
+	limit, offset := ListPage(r)
+	rows, err := orders.List(r.Context(), read, scope, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"orders": orderList(rows)}, nil
+}
+
+func orderList(rows []orders.Summary) []any {
 	out := make([]any, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, map[string]any{

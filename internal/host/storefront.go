@@ -63,7 +63,13 @@ func (s *Server) storefront(m *http.ServeMux) {
 			out := management.OrderDetail(d, json.RawMessage("{}"), "پرداخت در حال بررسی است")
 			if d.Retry {
 				if methods, e := buyerRequest(req).methods(); e == nil {
-					out["retry_methods"] = methods
+					available := methods[:0]
+					for _, method := range methods {
+						if buyerRequest(req).acceptsAmount(method, d.Total) {
+							available = append(available, method)
+						}
+					}
+					out["retry_methods"] = available
 				}
 			}
 			return out
@@ -109,19 +115,11 @@ func (*changedQuote) Error() string { return "CHECKOUT_CHANGED" }
 func (r *request) actor() (storefront.Actor[*request], error) {
 	var a storefront.Actor[*request]
 	token := r.Header.Get("X-Session-Token")
-	if token == "" {
-		return a, unauthorized
-	}
-	const query = `SELECT b.commerce_id,b.verified FROM sessions s JOIN buyers b ON b.shop=s.shop AND b.id=s.buyer
- WHERE s.shop=$1 AND s.digest=$2 AND s.expires>now() AND b.shop_id=$3 AND coalesce(s.storefront_link,'')=$4 AND coalesce(s.storefront_host,'')=$5`
-	hash := digest(token)
-	err := r.DB.QueryRowContext(r.Context(), query, r.shop, hash, r.scope, r.linkID(), r.buyerHost()).Scan(&a.UserID, &a.PhoneVerified)
-	if err == sql.ErrNoRows {
-		return a, unauthorized
-	}
+	session, err := r.lookupBuyer(r.Context(), token, nil)
 	if err != nil {
 		return a, err
 	}
+	a.UserID, a.PhoneVerified = session.commerceID, session.verified
 	r.commerceBuyer = a.UserID
 	a.ShopID = r.scope
 	u, _ := url.Parse(r.Config.PublicURL)
@@ -131,17 +129,8 @@ func (r *request) actor() (storefront.Actor[*request], error) {
 	}
 	a.Within = func(ctx context.Context, fn func(*request) error) error {
 		return r.atomic(func() error {
-			var buyer string
-			var verified bool
-			err := r.tx.QueryRowContext(ctx, query+" FOR UPDATE OF b,s", r.shop, hash, r.scope, r.linkID(), r.buyerHost()).Scan(&buyer, &verified)
-			if err == sql.ErrNoRows {
-				return unauthorized
-			}
-			if err != nil {
+			if err := r.confirmBuyer(ctx, token, session); err != nil {
 				return err
-			}
-			if buyer != a.UserID || verified != a.PhoneVerified {
-				return unauthorized
 			}
 			return fn(r)
 		})

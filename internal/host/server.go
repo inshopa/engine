@@ -61,7 +61,6 @@ type request struct {
 	*http.Request
 	shop   string
 	config Shop
-	buyer  string
 	tx     *sql.Tx
 }
 type object = map[string]any
@@ -264,12 +263,6 @@ func (r *request) route(action string) (any, error) {
 
 	}
 	return nil, sql.ErrNoRows
-}
-func (r *request) requireBuyer() error {
-	if e := r.DB.QueryRowContext(r.Context(), "SELECT buyer FROM engine.sessions WHERE shop=$1 AND digest=$2 AND expires>now() AND coalesce(storefront_link,\x27\x27)=$3 AND coalesce(storefront_host,\x27\x27)=$4", r.shop, digest(r.Header.Get("X-Session")), r.linkID(), r.buyerHost()).Scan(&r.buyer); e != nil {
-		return unauthorized
-	}
-	return nil
 }
 func (r *request) issue(buyer string) (any, error) {
 	s := buyerPolicy.NewSession(time.Now())

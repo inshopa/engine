@@ -70,7 +70,11 @@ func Seller(t *testing.T, h http.Handler, shop string, auth map[string]string, s
 	run("POST", "/products/bulk-edit", obj{"variants": []obj{{"id": vid, "product_id": pid, "expected_updated_at": updated["updated_at"], "price_irr": 15000}}}, 200)
 	run("PUT", v+"/stock-alert", obj{"enabled": true, "threshold": 4}, 200)
 	run("GET", p+"/stock-alerts", nil, 200)
-	run("GET", "/orders", nil, 200)
+	for _, path := range []string{"/orders", "/orders?limit=99999999999999999999999&offset=-1"} {
+		if _, ok := run("GET", path, nil, 200)["orders"].([]any); !ok {
+			t.Fatal("orders must be an array")
+		}
+	}
 	run("GET", "/refund-requests", nil, 200)
 	run("GET", "/gateway-versions", nil, 200)
 	state := run("GET", "/shipping", nil, 200)

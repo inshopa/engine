@@ -47,7 +47,7 @@ func RetryPayment(ctx context.Context, store Retry, p Buyer, oid, key, method st
 			return "", e
 		}
 	}
-	gateway, e := store.RetryGateway(ctx, shop, method)
+	gateway, e := store.Gateway(ctx, shop, method, row.TotalIrr)
 	if e != nil {
 		return "", e
 	}

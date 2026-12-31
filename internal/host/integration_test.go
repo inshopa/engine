@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,9 +21,10 @@ import (
 	"inshopa.ir/engine/management/contracttest"
 )
 
-func TestStandalone(t *testing.T)        { testCheckout(t, false) }
-func TestDashboardCheckout(t *testing.T) { testCheckout(t, true) }
-func testCheckout(t *testing.T, delegated bool) {
+func TestStandalone(t *testing.T)           { testCheckout(t, false, false) }
+func TestDashboardCheckout(t *testing.T)    { testCheckout(t, true, false) }
+func TestRetryAmountAdmission(t *testing.T) { testCheckout(t, false, true) }
+func testCheckout(t *testing.T, delegated, retryCase bool) {
 	dsn := os.Getenv("ENGINE_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("requires isolated inshopa_engine_test")
@@ -67,6 +69,9 @@ func testCheckout(t *testing.T, delegated bool) {
 		Key: key, StorefrontKey: id() + id(), IdentityIssuer: "example", Shipping: orders.ReadShippingRecord{OriginProvince: "a", OriginCity: "b", LocalFeeIrr: 100},
 		Cities: map[string][]string{"a": {"b"}}, Gateways: map[string]Gateway{"custom": {Secret: secret, Endpoint: endpoint.URL, Inquiry: true, Refund: true}, "saman": {Sandbox: true}},
 	}}}
+	if retryCase {
+		cfg.Shops[shop].Gateways["payping"] = Gateway{Merchant: id()}
+	}
 	storage := os.Getenv("ENGINE_TEST_S3")
 	if storage != "" {
 		cfg.Storage = Storage{Endpoint: storage, Region: "us-east-1", Bucket: "enginetest", AccessKey: id(), SecretKey: id()}
@@ -187,7 +192,11 @@ func testCheckout(t *testing.T, delegated bool) {
 		t.Fatal("issuer accepted")
 	}
 
-	put(10000)
+	if retryCase {
+		put(10001)
+	} else {
+		put(10000)
+	}
 	if _, err = db.Exec("INSERT INTO stock_alert_rules(shop_id,variant_id,threshold) VALUES($1,$2,0)", shop, variant); err != nil {
 		t.Fatal(err)
 	}
@@ -201,6 +210,112 @@ func testCheckout(t *testing.T, delegated bool) {
 			t.Fatal(code, v)
 		}
 		quotes = append(quotes, quote(session, dest))
+	}
+	if !delegated && !retryCase {
+		t.Run("buyer session isolation", func(t *testing.T) {
+			for _, token := range []string{key, cfg.Shops[shop].StorefrontKey} {
+				if status, _ := visit("GET", cart, token, "", nil); status != 401 {
+					t.Fatalf("service key as buyer: %d", status)
+				}
+			}
+			for _, token := range []string{sessions[0], cfg.Shops[shop].StorefrontKey} {
+				req := httptest.NewRequest("GET", "/v1/shops/"+shop+"/orders", nil)
+				req.Header.Set("Authorization", "Bearer "+token)
+				req.Header.Set("X-Shop-ID", shop)
+				rec := httptest.NewRecorder()
+				s.Handler().ServeHTTP(rec, req)
+				if rec.Code != 401 {
+					t.Fatalf("buyer as seller: %d", rec.Code)
+				}
+			}
+			fresh := ok("identity", "", object{"identity": claims{"example", id(), "+989129999999", true}})["session"].(string)
+			req := httptest.NewRequest("GET", cart, nil)
+			req.Header.Set("X-Session-Token", fresh)
+			r := request{Server: s, Request: req, shop: shop, scope: shop}
+			actor, err := r.actor()
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.scope = uuid()
+			if _, err = r.actor(); err != unauthorized {
+				t.Fatal("other shop scope", err)
+			}
+			r.scope = shop
+			binding := id()
+			if _, err = db.Exec("INSERT INTO dashboard_links(id,shop,platform,revision,base,issuer_key,state,expires_at,storefront) VALUES($1,$2,$3,1,$4,$5,'active',now(),true)", binding, shop, uuid(), cfg.PublicURL, dashboard.Public(dashboard.Private(dashboard.Random()))); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = db.Exec("UPDATE engine.sessions SET storefront_link=$3, storefront_host='example.org' WHERE shop=$1 AND digest=$2", shop, digest(fresh), binding); err != nil {
+				t.Fatal(err)
+			}
+			if err = actor.Within(ctx, func(*request) error { t.Fatal("origin changed before mutation"); return nil }); err != unauthorized {
+				t.Fatal("revalidation", err)
+			}
+			if status, _ := call("session", fresh, nil); status != 401 {
+				t.Fatal("wrong session origin", status)
+			}
+			for _, claim := range []dashboard.Claims{{ID: binding, Host: "other.example"}, {ID: "other", Host: "example.org"}} {
+				r.buyerGrant = &claim
+				if _, err = r.actor(); err != unauthorized {
+					t.Fatal("wrong host or link", err)
+				}
+			}
+			r.buyerGrant = &dashboard.Claims{ID: binding, Host: "example.org"}
+			if _, err = r.actor(); err != nil {
+				t.Fatal("bound buyer", err)
+			}
+		})
+	}
+	if retryCase {
+		// The price plus local delivery is 10101 IRR. PayPing requires whole tomans.
+		counts := func() [3]int {
+			t.Helper()
+			var n [3]int
+			if err := db.QueryRow(`SELECT (SELECT count(*) FROM orders WHERE shop_id=$1::uuid),
+   (SELECT count(*) FROM payment_attempts WHERE shop_id=$1::uuid),
+   (SELECT count(*) FROM engine.jobs WHERE shop=$1::uuid::text)`, shop).Scan(&n[0], &n[1], &n[2]); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		checkRejected := func(path string, body object) {
+			t.Helper()
+			before := counts()
+			status, v := visit("POST", path, sessions[0], "pay-bad-01", body)
+			fault, _ := v["error"].(object)
+			if status != 422 || fault["code"] != "PAYMENT_AMOUNT_UNSUPPORTED" || counts() != before {
+				t.Fatal("invalid amount", status, v, before, counts())
+			}
+		}
+		checkRejected(cart+"/checkout", object{"quote_id": quotes[0], "payment_method": "payping"})
+		status, out := visit("POST", cart+"/checkout", sessions[0], "sandbox-order", object{"quote_id": quotes[0], "payment_method": "saman"})
+		if status != 200 {
+			t.Fatal(status, out)
+		}
+		ok("payment-review", "", object{"attempt": out["attempt_id"], "outcome": "failed"})
+		path := "/v1/me/orders/" + out["order_id"].(string)
+		status, detail := visit("GET", path, sessions[0], "", nil)
+		methods, _ := detail["retry_methods"].([]any)
+		if status != 200 || !slices.Contains(methods, any("saman")) || !slices.Contains(methods, any("custom")) || slices.Contains(methods, any("payping")) {
+			t.Fatal(status, methods, detail["error"])
+		}
+		path += "/payment-attempts"
+		checkRejected(path, object{"payment_method": "payping"})
+		retry := func(method string) (int, object) {
+			return visit("POST", path, sessions[0], "retry-0001", object{"payment_method": method})
+		}
+		status, next := retry("custom")
+		if status != 202 || next["attempt_id"] == out["attempt_id"] || next["provider"] != "custom" {
+			t.Fatal(status, next)
+		}
+		after := counts()
+		if code, v := retry("custom"); code != 202 || v["attempt_id"] != next["attempt_id"] {
+			t.Fatal("replay", code, v)
+		}
+		if code, _ := retry("saman"); code != 409 || counts() != after || starts.Load() != 1 {
+			t.Fatal("conflicting retry", code, after, counts(), starts.Load())
+		}
+		return
 	}
 	put(11000)
 	checkout := func(i int) (int, object) {

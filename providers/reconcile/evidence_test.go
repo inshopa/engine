@@ -21,3 +21,20 @@ func TestReferenceAndSettlement(t *testing.T) {
 		t.Fatal("unrelated amount")
 	}
 }
+
+func TestAmountBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		amount   int64
+		want     bool
+	}{
+		{"payping", 9990, false}, {"payping", 10000, true}, {"payping", 10001, false},
+		{"irankish", 999999999999, true}, {"irankish", 1000000000000, false},
+		{"zibal", 1000, false}, {"zibal_sandbox", 1001, true},
+		{"zarinpal", 999, false}, {"zarinpal_sandbox", 1000, true},
+	} {
+		if AcceptsAmount(tc.provider, tc.amount) != tc.want {
+			t.Errorf("%s %d", tc.provider, tc.amount)
+		}
+	}
+}

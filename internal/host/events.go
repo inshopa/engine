@@ -11,6 +11,8 @@ import (
 	"inshopa.ir/engine/core/events"
 )
 
+var errLeaseLost = errors.New("event delivery lease superseded")
+
 type EventDestination struct{ Endpoint, Secret string }
 
 func (r *request) record(ctx context.Context, shop string, kind events.Kind, resource, occurrence string) error {
@@ -40,10 +42,15 @@ func (s *Server) deliverEvent(ctx context.Context, shop string, d EventDestinati
 	}
 	err = signedExchange(ctx, d.Endpoint, d.Secret, "event.v1.", event, &ack)
 	ok := err == nil && ack.ID == event.ID
-	_, e := s.DB.ExecContext(ctx, `UPDATE commerce_events SET delivered_at=CASE WHEN $4 THEN now() END,
+	result, e := s.DB.ExecContext(ctx, `UPDATE commerce_events SET delivered_at=CASE WHEN $4 THEN now() END,
  due_at=now()+make_interval(secs=>$5) WHERE id=$1 AND shop_id=shop_uuid($2) AND attempts=$3 AND delivered_at IS NULL`, event.ID, shop, attempt, ok, events.Backoff(attempt).Seconds())
 	if e != nil {
 		return e
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errLeaseLost
 	}
 	if !ok {
 		return errors.New("event delivery not acknowledged")

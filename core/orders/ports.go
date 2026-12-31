@@ -51,11 +51,17 @@ type Checkout interface {
 	Pricing
 	QuoteWriter
 	Enabled(context.Context, string) error
-	Gateway(context.Context, string, string, int64) (string, error)
-	Attempt(context.Context, string, string, string, int64, string) (string, error)
+	PaymentGateway
 	ExpireAt(context.Context, string, time.Time) error
 	Capture(context.Context, string, string) error
 	Reserve(context.Context, string, string, int64) (int64, error)
+}
+
+// PaymentGateway validates the chosen method against the authoritative amount
+// for both new orders and retries before a payment job can be created.
+type PaymentGateway interface {
+	Gateway(context.Context, string, string, int64) (string, error)
+	Attempt(context.Context, string, string, string, int64, string) (string, error)
 }
 type Retry interface {
 	Now() time.Time
@@ -64,8 +70,7 @@ type Retry interface {
 	FindRetryAttempt(ctx context.Context, in FindRetryAttemptInput) (FindRetryAttemptRecord, error)
 	HasUnfailedAttempt(ctx context.Context, in HasUnfailedAttemptInput) (bool, error)
 	LastAttemptProvider(ctx context.Context, in LastAttemptProviderInput) (string, error)
-	RetryGateway(context.Context, string, string) (string, error)
-	Attempt(context.Context, string, string, string, int64, string) (string, error)
+	PaymentGateway
 }
 type Cancellation interface {
 	CancelOrder(ctx context.Context, in CancelOrderInput) error

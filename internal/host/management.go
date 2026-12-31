@@ -193,14 +193,6 @@ func (r *request) Changed(ctx context.Context, variant string) error {
 		return r.record(ctx, sid, events.Low, variant, event)
 	})
 }
-func (r *request) page() (int, int) {
-	n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if n < 1 {
-		n = 25
-	}
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	return min(n, 100), max(0, offset)
-}
 
 type reader struct {
 	commercepg.Store
@@ -240,9 +232,7 @@ func (x reader) Order(ctx context.Context, a orders.Scope, id string) (orders.De
 	return d, err
 }
 func (r *request) sellerOrders() (any, error) {
-	n, o := r.page()
-	rows, e := orders.List(r.Context(), reader{commercepg.New(r.DB), r.DB}, orders.Scope{Shop: r.scope}, n, o)
-	return object{"orders": management.OrderList(rows)}, e
+	return management.ListOrders(r.Request, reader{commercepg.New(r.DB), r.DB}, orders.Scope{Shop: r.scope})
 }
 func (r *request) sellerOrder() (any, error) {
 	d, e := orders.Get(r.Context(), reader{commercepg.New(r.DB), r.DB}, orders.Scope{Shop: r.scope, Delivery: r.grant == nil || r.grant.Delivery}, r.PathValue("orderId"), time.Now)

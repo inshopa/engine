@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"inshopa.ir/engine/commercepg/migrations/contracttest"
 )
 
 // Run against an empty, disposable database. Each case rolls back its entire fixture.
@@ -67,6 +69,7 @@ func TestBaseline(t *testing.T) {
 }
 
 func TestOnlyInitialSQL(t *testing.T) {
+	contracttest.Baseline(t, baselineSQL())
 	for _, dir := range []string{"migrations", "../../commercepg/migrations"} {
 		files, err := filepath.Glob(filepath.Join(dir, "*.sql"))
 		if err != nil || len(files) != 1 || filepath.Base(files[0]) != "001_initial.sql" {

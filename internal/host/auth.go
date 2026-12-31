@@ -82,6 +82,8 @@ func (r *request) auth(action string) (any, error) {
 	}
 	var buyer string
 	var err error
+	token := r.Header.Get("X-Session")
+	var session localBuyer
 	switch action {
 	case "identity":
 		if r.config.IdentityIssuer == "" || in.Identity.Issuer != r.config.IdentityIssuer || in.Identity.Issuer == "inshopa-builtin" || in.Identity.Issuer == "customer-builtin" || in.Identity.Issuer == "sms" || in.Identity.Issuer == "google" {
@@ -90,17 +92,15 @@ func (r *request) auth(action string) (any, error) {
 		in.Identity.Phone = normalize(in.Identity.Phone)
 		buyer, err = r.link(in.Identity, "")
 	case "session", "logout", "password":
-		if err = r.requireBuyer(); err != nil {
+		if session, err = r.lookupBuyer(ctx, token, nil); err != nil {
 			return nil, err
 		}
 		if action == "logout" {
-			_, err = r.DB.ExecContext(ctx, "DELETE FROM engine.sessions WHERE shop=$1 AND digest=$2", r.shop, digest(r.Header.Get("X-Session")))
+			_, err = r.DB.ExecContext(ctx, "DELETE FROM engine.sessions WHERE shop=$1 AND digest=$2", r.shop, digest(token))
 			return object{"ok": err == nil}, err
 		}
 		if action == "session" {
-			var verified bool
-			err = r.DB.QueryRowContext(ctx, "SELECT verified FROM engine.buyers WHERE shop=$1 AND id=$2", r.shop, r.buyer).Scan(&verified)
-			return object{"buyer": r.buyer, "verified": verified}, err
+			return object{"buyer": session.id, "verified": session.verified}, nil
 		}
 		if !buyerPolicy.Password.Valid(in.Password) {
 			return nil, invalid
@@ -112,17 +112,13 @@ func (r *request) auth(action string) (any, error) {
 		err = r.atomic(func() error {
 			change := auth.Change{
 				Verify: func() error {
-					var owner string
-					if e := r.tx.QueryRowContext(ctx, "SELECT buyer FROM engine.sessions WHERE shop=$1 AND digest=$2 AND expires>now() FOR UPDATE", r.shop, digest(r.Header.Get("X-Session"))).Scan(&owner); e != nil || owner != r.buyer {
-						return unauthorized
-					}
-					return nil
+					return r.confirmBuyer(ctx, token, session)
 				},
 				Save: func() error {
-					return r.exec("UPDATE engine.buyers SET password_hash=$3 WHERE shop=$1 AND id=$2 AND verified", r.shop, r.buyer, hash)
+					return r.exec("UPDATE engine.buyers SET password_hash=$3 WHERE shop=$1 AND id=$2 AND verified", r.shop, session.id, hash)
 				},
 				Revoke: func() error {
-					_, e := r.tx.ExecContext(ctx, "DELETE FROM engine.sessions WHERE shop=$1 AND buyer=$2 AND digest<>$3", r.shop, r.buyer, digest(r.Header.Get("X-Session")))
+					_, e := r.tx.ExecContext(ctx, "DELETE FROM engine.sessions WHERE shop=$1 AND buyer=$2 AND digest<>$3", r.shop, session.id, digest(token))
 					return e
 				},
 			}
@@ -179,20 +175,20 @@ func (r *request) auth(action string) (any, error) {
 		if e := r.DB.QueryRowContext(ctx, "DELETE FROM engine.challenges WHERE shop=$1 AND id=$2 AND digest=$3 AND expires>now() RETURNING digest", r.shop, digest(phone), expected).Scan(&expected); e != nil {
 			return nil, unauthorized
 		}
-		if r.Header.Get("X-Session") != "" {
-			if e := r.requireBuyer(); e != nil {
-				return nil, e
+		if token != "" {
+			if session, err = r.lookupBuyer(ctx, token, nil); err != nil {
+				return nil, err
 			}
 		}
-		buyer, err = r.link(claims{"sms", phone, phone, true}, r.buyer)
+		buyer, err = r.link(claims{"sms", phone, phone, true}, session.id)
 	case "google":
 		g := r.config.Google
 		if g.ClientID == "" || g.ClientSecret == "" || !trusted(g.RedirectURI) {
 			return nil, invalid
 		}
-		if r.Header.Get("X-Session") != "" {
-			if e := r.requireBuyer(); e != nil {
-				return nil, e
+		if token != "" {
+			if session, err = r.lookupBuyer(ctx, token, nil); err != nil {
+				return nil, err
 			}
 		}
 		state := id()
@@ -200,7 +196,7 @@ func (r *request) auth(action string) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		payload, _ := json.Marshal(object{"verifier": flow.Verifier, "buyer": r.buyer})
+		payload, _ := json.Marshal(object{"verifier": flow.Verifier, "buyer": session.id})
 		_, err = r.DB.ExecContext(ctx, "INSERT INTO engine.challenges(shop,id,kind,digest,payload,expires) VALUES($1,$2,'google',$3,$4,now()+interval '5 minutes')", r.shop, digest(state), flow.NonceHash, string(payload))
 		return object{"url": flow.URL, "state": state}, err
 	case "google-return":
@@ -208,8 +204,14 @@ func (r *request) auth(action string) (any, error) {
 		if r.DB.QueryRowContext(ctx, `DELETE FROM engine.challenges WHERE shop=$1 AND id=$2 AND kind='google' AND expires>now() RETURNING digest,payload->>'verifier',payload->>'buyer'`, r.shop, digest(in.State)).Scan(&hash, &verifier, &active) != nil {
 			return nil, unauthorized
 		}
-		if active != "" && (r.requireBuyer() != nil || active != r.buyer) {
-			return nil, unauthorized
+		if active != "" {
+			current, e := r.lookupBuyer(ctx, token, nil)
+			if e != nil {
+				return nil, e
+			}
+			if current.id != active {
+				return nil, unauthorized
+			}
 		}
 		g, e := auth.Complete(ctx, r.config.Google, in.Code, verifier, hash)
 		if e != nil {

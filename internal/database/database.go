@@ -17,6 +17,8 @@ import (
 //go:embed migrations/001_initial.sql
 var host string
 
+func baselineSQL() string { return "CREATE SCHEMA engine;\n" + migrations.Baseline() + host }
+
 func Open(dsn string) (*sql.DB, error) {
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 		u, err := url.Parse(dsn)
@@ -65,7 +67,7 @@ func runTx(ctx context.Context, tx *sql.Tx, mode string) error {
 		if mode == "status" {
 			return fmt.Errorf("pending standalone baseline")
 		}
-		if _, err := tx.ExecContext(ctx, "CREATE SCHEMA engine;\n"+migrations.Baseline()+host); err != nil {
+		if _, err := tx.ExecContext(ctx, baselineSQL()); err != nil {
 			return fmt.Errorf("install standalone baseline: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO host_revisions(version,digest) VALUES(1,$1)", digest); err != nil {

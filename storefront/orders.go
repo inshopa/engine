@@ -114,13 +114,12 @@ func (s API[T, R]) buyerOrders(w http.ResponseWriter, r *http.Request) {
 		s.Fail(w, r, e)
 		return
 	}
-	limit, offset := page(r)
-	rows, e := orders.List(r.Context(), s.Orders(), orders.Scope{Buyer: p.UserID, Shop: p.ShopID}, limit, offset)
+	out, e := management.ListOrders(r, s.Orders(), orders.Scope{Buyer: p.UserID, Shop: p.ShopID})
 	if e != nil {
 		s.Fail(w, r, e)
 		return
 	}
-	s.JSON(w, 200, map[string]any{"orders": management.OrderList(rows)})
+	s.JSON(w, 200, out)
 }
 
 func (s API[T, R]) refreshBuyerPayment(w http.ResponseWriter, r *http.Request) {

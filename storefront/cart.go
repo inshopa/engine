@@ -3,27 +3,12 @@ package storefront
 import (
 	"context"
 	"net/http"
-	"strconv"
 
 	"inshopa.ir/engine/core"
 	"inshopa.ir/engine/core/orders"
+	"inshopa.ir/engine/management"
 	"inshopa.ir/engine/providers/snapppay"
 )
-
-func page(r *http.Request) (int, int) {
-	limit, e := strconv.Atoi(r.URL.Query().Get("limit"))
-	if e != nil || limit < 1 {
-		limit = 25
-	}
-	if limit > 100 {
-		limit = 100
-	}
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	if offset < 0 {
-		offset = 0
-	}
-	return limit, offset
-}
 
 type offeredQuote struct {
 	SnappPayOffer *snapppay.Offer `json:"snapppay_offer,omitempty"`
@@ -50,7 +35,7 @@ func (s API[T, R]) listCarts(w http.ResponseWriter, r *http.Request) {
 		s.Fail(w, r, e)
 		return
 	}
-	limit, offset := page(r)
+	limit, offset := management.ListPage(r)
 	rows, e := orders.Carts(r.Context(), s.Read, orders.ListCartsInput{UserID: p.UserID, ShopID: p.ShopID, PageOffset: int64(offset), PageLimit: int32(limit)})
 	if e != nil {
 		s.Fail(w, r, e)

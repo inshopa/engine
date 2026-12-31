@@ -44,14 +44,23 @@ func TestEventOutbox(t *testing.T) {
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var v events.Event
-		if json.Unmarshal(raw, &v) != nil || v.Resource != order || v.Shop != shop || v.Kind != events.Paid || mac(secret, "event.v1."+r.Header.Get("X-Engine-Time")+"."+string(raw)) != r.Header.Get("X-Engine-Signature") {
+		if json.Unmarshal(raw, &v) != nil || v.Resource != order || v.Shop != shop || (v.Kind != events.Paid && v.Kind != events.Delivered) || mac(secret, "event.v1."+r.Header.Get("X-Engine-Time")+"."+string(raw)) != r.Header.Get("X-Engine-Signature") {
 			w.WriteHeader(403)
 			return
 		}
 		if _, duplicate := seen.LoadOrStore(v.ID, true); !duplicate {
 			effects.Add(1)
 		}
-		if calls.Add(1) == 1 {
+		switch calls.Add(1) {
+		case 3:
+			json.NewEncoder(w).Encode(object{"id": uuid()})
+			return
+		case 4:
+			// A second worker took over the expired lease while this call was in flight.
+			if _, err := db.Exec("UPDATE commerce_events SET attempts=attempts+1 WHERE shop_id=$1 AND id=$2", sid, v.ID); err != nil {
+				t.Error(err)
+			}
+		case 1:
 			w.WriteHeader(503)
 			return
 		}
@@ -111,5 +120,34 @@ func TestEventOutbox(t *testing.T) {
 	empty(shop, d)
 	if effects.Load() != 1 || calls.Load() != 2 {
 		t.Fatal("delivery count", effects.Load(), calls.Load())
+	}
+
+	delivered := func() error { return r.Delivered(ctx, sid, order, "") }
+	for range 2 {
+		if err := r.atomic(delivered); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.deliverEvent(ctx, shop, d); err == nil {
+		t.Fatal("wrong acknowledgement accepted")
+	}
+	due := func() {
+		t.Helper()
+		if _, err := db.Exec("UPDATE commerce_events SET due_at=now() WHERE shop_id=$1 AND delivered_at IS NULL", sid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	due()
+	if err := s.deliverEvent(ctx, shop, d); !errors.Is(err, errLeaseLost) {
+		t.Fatal("stale worker", err)
+	}
+	empty(shop, d)
+	due()
+	if err := s.deliverEvent(ctx, shop, d); err != nil {
+		t.Fatal(err)
+	}
+	empty(shop, d)
+	if effects.Load() != 2 || calls.Load() != 5 {
+		t.Fatal("duplicate effects", effects.Load(), calls.Load())
 	}
 }
