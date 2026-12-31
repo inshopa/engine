@@ -36,6 +36,7 @@ type Pricing interface {
 	Labels(context.Context, string, string, string) (map[string]string, error)
 }
 type QuoteWriter interface {
+	HasPaymentMethod(context.Context, string) (bool, error)
 	Now() time.Time
 	SaveQuote(ctx context.Context, in SaveQuoteInput) error
 	NewID() string

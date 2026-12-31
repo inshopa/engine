@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"inshopa.ir/engine/core/orders"
 	"net/url"
 	"regexp"
 	"strings"
@@ -67,13 +68,7 @@ type Claims struct {
 	Fresh       bool   `json:"fresh,omitempty"`
 	Idempotency string `json:"idempotency,omitempty"`
 }
-type Readiness struct {
-	Products bool     `json:"products"`
-	Shipping bool     `json:"shipping"`
-	Methods  []string `json:"methods"`
-}
-
-func (v Readiness) Ready() bool { return v.Products && v.Shipping && len(v.Methods) > 0 }
+type Readiness = orders.Readiness
 
 type Runtime struct {
 	Version       string `json:"version"`

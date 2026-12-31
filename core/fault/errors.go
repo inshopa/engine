@@ -6,6 +6,7 @@ type Code string
 func (c Code) Error() string { return string(c) }
 
 const (
+	GatewayNotReady                Code = "GatewayNotReady"
 	BulkEditChanged                Code = "BulkEditChanged"
 	CancellationApprovalFinal      Code = "CancellationApprovalFinal"
 	CancellationPaymentInvalid     Code = "CancellationPaymentInvalid"

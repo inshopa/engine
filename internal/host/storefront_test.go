@@ -234,6 +234,30 @@ func exerciseStorefront(t *testing.T, builtin bool) {
 		}
 		signed("DELETE", cart+"/items/"+variant, "", 200)
 		selectGateway("saman")
+		signed("PUT", cart+"/items/"+variant, `{"quantity":1}`, 200)
+		contracttest.Readiness(t, db, sid, func(enabled bool) {
+			if _, err := db.Exec("UPDATE gateway_settings SET enabled=$2 WHERE shop_id=$1", sid, enabled); err != nil {
+				t.Fatal(err)
+			}
+		}, func(sub *testing.T, want bool, status int) string {
+			if signed("GET", "/v1/storefront", "", 200)["purchasing_available"] != want {
+				sub.Fatal("public disagrees")
+			}
+			path := "/dashboard-usage"
+			c := dashboard.Claims{Kind: "request", Binding: bind, Actor: "actor", Target: path, Operation: dashboard.Operation("GET", path), Method: "GET", Body: dashboard.Hash(nil), Fresh: true}
+			panel := httptest.NewRequest("GET", "/v1/shops/"+shop+path, nil)
+			panel.Header.Set("Authorization", "Dashboard "+dashboard.Sign(key, c, 30*time.Second))
+			var result struct{ Ready *dashboard.Readiness }
+			if err := json.Unmarshal(test(panel, 200).Body.Bytes(), &result); err != nil || result.Ready == nil || result.Ready.Ready() != want {
+				sub.Fatal("panel disagrees", err, result.Ready)
+			}
+			response := signed("POST", cart+"/shipping-quotes", `{"destination":{"full_name":"Test Buyer","province_id":"a","city_id":"b","postal_code":"1234567890","address":"A valid street address"}}`, status)
+			if want {
+				return ""
+			}
+			return response["error"].(object)["code"].(string)
+		})
+		signed("DELETE", cart+"/items/"+variant, "", 200)
 		delegated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sign(r); h.ServeHTTP(w, r) })
 		contracttest.Buyer(t, contracttest.Fixture{Handler: delegated, Shop: sid, Buyer: tokens[0], Other: tokens[1], Province: "a", City: "b"})
 		var saved, attempt string

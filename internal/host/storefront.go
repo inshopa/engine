@@ -202,9 +202,7 @@ func (r *request) readiness() (v dashboard.Readiness, err error) {
 		store = commercepg.New(r.tx)
 	}
 	setup, err := store.ShopSetup(r.Context(), r.scope)
-	v.Products = setup.ProductsReady
-	v.Shipping = setup.ShippingReady && len(r.config.Cities) > 0
-	return
+	return orders.Assess(setup.ProductsReady, setup.ShippingReady, setup.Province, setup.City, r.City, v.Methods), err
 }
 func storeInfo(w http.ResponseWriter, req *http.Request) {
 	r := buyerRequest(req)

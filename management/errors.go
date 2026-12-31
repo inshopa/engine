@@ -162,6 +162,8 @@ func Describe(err error) *Problem {
 		return &Problem{400, "SELLER_RESPONSE_REQUIRED", "errors.seller_response_required"}
 	case fault.ShipmentOnHold:
 		return &Problem{409, "SHIPMENT_ON_HOLD", "errors.shipment_on_hold"}
+	case fault.GatewayNotReady:
+		return &Problem{409, "GATEWAY_NOT_READY", "errors.gateway_not_ready"}
 	case fault.ShippingNotReady:
 		return &Problem{409, "SHIPPING_NOT_READY", "errors.shipping_not_ready"}
 	case fault.SimpleConversionValuesRequired:

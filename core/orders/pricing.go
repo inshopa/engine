@@ -100,6 +100,13 @@ func Fingerprint(q Quote) string {
 	return Digest(string(b))
 }
 func Save(ctx context.Context, store QuoteWriter, user string, q *Quote) error {
+	available, err := store.HasPaymentMethod(ctx, q.ShopID)
+	if err != nil {
+		return err
+	}
+	if !available {
+		return fault.GatewayNotReady
+	}
 	q.ID = store.NewID()
 	q.ExpiresAt = store.Now().UTC().Add(10 * time.Minute)
 	b, e := json.Marshal(q)

@@ -51,6 +51,14 @@ func (r *request) ExpireAt(ctx context.Context, order string, at time.Time) erro
 	return r.enqueue("expire", order, at)
 }
 
+func (r *request) HasPaymentMethod(ctx context.Context, shop string) (bool, error) {
+	if shop != r.scope {
+		return false, unauthorized
+	}
+	methods, err := r.paymentMethods()
+	return len(methods) > 0, err
+}
+
 func (r *request) Gateway(ctx context.Context, shop, provider string, amount int64) (string, error) {
 	methods, err := r.paymentMethods()
 	if err != nil {

@@ -47,6 +47,7 @@ func (s *shop) ListQuoteItems(context.Context, orders.ListQuoteItemsInput) ([]or
 func (*shop) Labels(context.Context, string, string, string) (map[string]string, error) {
 	return map[string]string{"size": "A"}, nil
 }
+func (*shop) HasPaymentMethod(context.Context, string) (bool, error)       { return true, nil }
 func (s *shop) SaveQuote(_ context.Context, v orders.SaveQuoteInput) error { s.saved = v; return nil }
 func (s *shop) GetCheckoutQuote(context.Context, orders.GetCheckoutQuoteInput) (orders.GetCheckoutQuoteRecord, error) {
 	return orders.GetCheckoutQuoteRecord{Snapshot: s.saved.Snapshot, ExpiresAt: s.saved.ExpiresAt, Fingerprint: s.saved.Fingerprint}, nil
