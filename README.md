@@ -52,8 +52,14 @@ Use `worker` for a separate process with the same configuration.
 - Configure `cities` as a map from province ID to allowed city IDs. Set
   `shipping.OriginProvince` and `OriginCity` from that map. Use `local` for
   origin-only delivery or `iran` for configured cities. Fees and prices use IRR.
-- Local sign-in uses the shop's `smsKey` and numeric `smsTemplate` for SMS.ir.
-  Google uses `google.clientID`, `clientSecret` and `redirectURI`. Bind the
+- For built-in OTP sign-in, set `smsKey` and a positive numeric `smsTemplate`
+  under `shops.<id>` in the private `engine.json`. Each shop uses its own credentials.
+  In source builds after 0.4.0, you can set `"smsProvider": "smsir"` alongside
+  those fields. SMS.ir is the only supported provider and the default when
+  the field is omitted. An unknown, empty or null value prevents startup.
+  **Omit the field on Engine 0.4.0**, which rejects unknown settings. The
+  0.4.0 installer template therefore leaves it out.
+- Local Google sign-in uses `google.clientID`, `clientSecret` and `redirectURI`. Bind the
   returned state to the initiating browser on the server. An unverified
   account needs a phone verification before checkout. The optional password
   remains valid across OTP sign-ins. Sessions expire after 24 hours.
@@ -171,7 +177,7 @@ Choose `buyerAuth` inside the selected shop in `engine.json` before pairing.
 
 - `managed` (default) accepts a verified Inshopa identity at exchange. The
   remaining requests use an Engine session for this link and hostname.
-- `built-in` requires `smsKey` and `smsTemplate`. Enable Google only with
+- `built-in` requires `smsKey` and `smsTemplate`. The optional `smsProvider` defaults to `smsir`. Enable Google only with
   credentials and an exact `https://<shop-host>/auth/engine/callback` redirect.
   A buyer must verify a mobile number before purchasing.
 - `custom` requires a trusted HTTPS `buyerEndpoint` and a separate

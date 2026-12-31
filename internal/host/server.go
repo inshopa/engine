@@ -42,6 +42,7 @@ type Shop struct {
 	Gateways         map[string]Gateway
 	PreviousGateways map[string][]Gateway
 	Google           googleauth.Client
+	SMSProvider      smsProvider `json:"smsProvider"`
 	SMSKey           string
 	SMSTemplate      int
 }
@@ -93,6 +94,13 @@ func New(db *sql.DB, c Config) (*Server, error) {
 			return nil, fmt.Errorf("each shop requires a unique key of at least 32 bytes")
 		}
 		seen[shop.Key] = true
+		if shop.SMSProvider == "" {
+			shop.SMSProvider = smsIR
+			c.Shops[name] = shop
+		}
+		if shop.SMSProvider != smsIR {
+			return nil, fmt.Errorf("shops.%s.%w", name, errSMSProvider)
+		}
 		if k := shop.StorefrontKey; k != "" {
 			if len(k) < 32 || seen[k] {
 				return nil, fmt.Errorf("each storefront key must be distinct and at least 32 bytes")
@@ -257,7 +265,31 @@ func (r *request) issue(buyer string) (any, error) {
 	_, e := r.DB.ExecContext(r.Context(), "INSERT INTO engine.sessions (shop,digest,buyer,expires,storefront_link,storefront_host) VALUES ($1,$2,$3,$4,nullif($5,''),nullif($6,''))", r.shop, s.Digest, buyer, s.Expires, r.linkID(), r.buyerHost())
 	return object{"session": s.Token, "buyer": buyer, "expires": s.Expires}, e
 }
-func (s Shop) sms() (*smsir.Client, error) { return smsir.New(s.SMSKey, s.SMSTemplate) }
+
+type smsProvider string
+
+const smsIR smsProvider = "smsir"
+
+var errSMSProvider = errors.New(`smsProvider must be "smsir" or omitted`)
+
+// Only an omitted field defaults. Reject explicit null and empty values.
+func (p *smsProvider) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil || value == "" {
+		return errSMSProvider
+	}
+	*p = smsProvider(value)
+	return nil
+}
+
+func (s Shop) sms() (*smsir.Client, error) {
+	switch s.SMSProvider {
+	case smsIR:
+		return smsir.New(s.SMSKey, s.SMSTemplate)
+	default:
+		return nil, errSMSProvider
+	}
+}
 func (s *Server) Run(ctx context.Context, addr string) error {
 	h := &http.Server{Handler: s.Handler(), Addr: addr, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 45 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() {
