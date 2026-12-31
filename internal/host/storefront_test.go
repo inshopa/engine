@@ -193,6 +193,47 @@ func exerciseStorefront(t *testing.T, builtin bool) {
 		req = httptest.NewRequest("GET", "/v1/storefront/sitemap", nil)
 		sign(req)
 		test(req, 200)
+		// Exercise an installment-only shop through a signed platform grant.
+		server.Config.Shops[shop].Gateways["snapppay"] = recoveryGateway(t, "snapppay")
+		selectGateway := func(name string) {
+			if _, err := db.Exec("UPDATE gateway_settings SET provider=$2,fingerprint=$3 WHERE shop_id=$1", sid, name, server.Config.Shops[shop].Gateways[name].fingerprint()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		selectGateway("snapppay")
+		offers := 0
+		server.paymentTransport = paymentTransport(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/oauth/token") {
+				return reply(`{"access_token":"test"}`)
+			}
+			if req.URL.Path != "/api/online/offer/v1/eligible" || req.URL.Query().Get("amount") != "100100" {
+				t.Fatal(req.URL)
+			}
+			offers++
+			return reply(`{"successful":true,"response":{"eligible":true,"title_message":"title","description":"desc"}}`)
+		})
+		var variant string
+		if err := db.QueryRow("SELECT id FROM product_variants WHERE shop_id=$1 LIMIT 1", sid).Scan(&variant); err != nil {
+			t.Fatal(err)
+		}
+		cart := "/v1/me/carts/" + sid
+		signed := func(method, path, body string, want int) object {
+			req := httptest.NewRequest(method, path, strings.NewReader(body))
+			req.Header.Set("X-Session-Token", tokens[0])
+			sign(req)
+			var result object
+			if err := json.Unmarshal(test(req, want).Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		signed("PUT", cart+"/items/"+variant, `{"quantity":1}`, 200)
+		q := signed("POST", cart+"/shipping-quotes", `{"destination":{"full_name":"Test Buyer","province_id":"a","city_id":"b","postal_code":"1234567890","address":"A valid street address"}}`, 201)["quote"].(object)
+		if offers != 1 || q["snapppay_offer"].(object)["eligible"] != true {
+			t.Fatal(q, offers)
+		}
+		signed("DELETE", cart+"/items/"+variant, "", 200)
+		selectGateway("saman")
 		delegated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sign(r); h.ServeHTTP(w, r) })
 		contracttest.Buyer(t, contracttest.Fixture{Handler: delegated, Shop: sid, Buyer: tokens[0], Other: tokens[1], Province: "a", City: "b"})
 		var saved, attempt string

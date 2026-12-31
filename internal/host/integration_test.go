@@ -147,13 +147,38 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 		json.Unmarshal(rec.Body.Bytes(), &got)
 		return rec.Code, got
 	}
+	offerCalls := 0
+	offerState := "yes"
+	eligibility := func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/oauth/token") {
+			return reply(`{"access_token":"test"}`)
+		}
+		if req.URL.Path != "/api/online/offer/v1/eligible" || tc.basket && req.URL.Query().Get("amount") != "40100" {
+			t.Fatal(req.URL)
+		}
+		offerCalls++
+		switch offerState {
+		case "no":
+			return reply(`{"successful":true,"response":{"eligible":false}}`)
+		case "error":
+			return nil, invalid
+		}
+		return reply(`{"successful":true,"response":{"eligible":true,"title_message":"test","description":"test"} }`)
+	}
+	if tc.provider == "snapppay" {
+		s.paymentTransport = paymentTransport(eligibility)
+	}
 	quote := func(sess string, dest object) string {
 		t.Helper()
 		code, res := visit("POST", cart+"/shipping-quotes", sess, "", dest)
 		if code != 201 {
 			t.Fatal(code, res)
 		}
-		return res["quote"].(object)["id"].(string)
+		q := res["quote"].(object)
+		if tc.provider == "snapppay" && q["snapppay_offer"].(object)["eligible"] != true {
+			t.Fatal(q)
+		}
+		return q["id"].(string)
 	}
 	call := func(action, sess string, body object) (int, object) {
 		raw, _ := json.Marshal(body)
@@ -338,7 +363,7 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 				}
 				return reply(`{"successful":true,"response":{"paymentToken":"basket","paymentPageUrl":"https://api.snapppay.ir/pay/session-1"}}`)
 			case "/api/online/offer/v1/eligible":
-				return reply(`{"successful":true,"response":{"eligible":true,"title_message":"test","description":"test"}}`)
+				return eligibility(req)
 			default:
 				if strings.HasSuffix(req.URL.Path, "/oauth/token") {
 					return reply(`{"access_token":"test"}`)
@@ -347,6 +372,18 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 				return nil, invalid
 			}
 		})
+		if _, err = db.Exec("UPDATE checkout_quotes SET expires_at=now() WHERE id=$1", quotes[0]); err != nil {
+			t.Fatal(err)
+		}
+		status, changed := visit("POST", cart+"/checkout", sessions[0], "changed-basket", object{"quote_id": quotes[0], "payment_method": "snapppay"})
+		if status != 409 || offerCalls != 3 || issued != 0 {
+			t.Fatal(status, changed, offerCalls)
+		}
+		replacement := changed["error"].(object)["details"].(object)["quote"].(object)
+		if replacement["snapppay_offer"].(object)["title_message"] != "test" {
+			t.Fatal(replacement)
+		}
+		quotes[0] = replacement["id"].(string)
 		code, v := visit("POST", cart+"/checkout", sessions[0], "first-basket", object{"quote_id": quotes[0], "payment_method": "snapppay"})
 		if code != 200 || v["payment_status"] != "failed" {
 			t.Fatal(code, v)
@@ -383,6 +420,17 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 			}
 		}
 		code, detail := visit("GET", "/v1/me/orders/"+order, sessions[0], "", nil)
+		if detail["snapppay_offer"].(object)["description"] != "test" || offerCalls != 5 {
+			t.Fatal(detail, offerCalls)
+		}
+		for _, offerState = range []string{"no", "error"} {
+			status, res := visit("GET", "/v1/me/orders/"+order, sessions[0], "", nil)
+			if status != 200 || res["snapppay_offer"] != nil || fmt.Sprint(res["retry_methods"]) != "[custom saman]" {
+				t.Fatal(status, res)
+			}
+		}
+		offerState = "yes"
+		beforeRetry := offerCalls
 		snap, _ := detail["snapshot"].(object)
 		items, _ := snap["items"].([]any)
 		if _, leaked := snap["_gateway"]; code != 200 || leaked || len(items) != 2 {
@@ -394,7 +442,7 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 				t.Fatal(code, v)
 			}
 		}
-		if issued != 2 {
+		if issued != 2 || offerCalls-beforeRetry != 1 {
 			t.Fatal(issued)
 		}
 		return

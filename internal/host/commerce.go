@@ -52,32 +52,24 @@ func (r *request) ExpireAt(ctx context.Context, order string, at time.Time) erro
 }
 
 func (r *request) Gateway(ctx context.Context, shop, provider string, amount int64) (string, error) {
-	if provider == "" {
-		methods, err := r.methods()
-		if err != nil {
-			return "", err
-		}
-		switch len(methods) {
-		case 0:
-			return "", problem(409, "GATEWAY_NOT_READY", "errors.gateway_not_ready")
-		case 1:
-			provider = methods[0]
-		default:
-			return "", problem(422, "PAYMENT_METHOD_REQUIRED", "errors.payment_method_required")
-		}
+	methods, err := r.paymentMethods()
+	if err != nil {
+		return "", err
 	}
-	if _, ok := r.config.Gateways[provider]; !ok {
-		return "", problem(409, "GATEWAY_NOT_READY", "errors.gateway_not_ready")
+	selected, err := reconcile.SelectMethod(methods, provider, problem)
+	if err != nil {
+		return "", err
 	}
+	provider = selected.Provider
 	var gateway string
-	err := r.tx.QueryRowContext(ctx, "SELECT id FROM gateway_settings WHERE shop_id=$1 AND provider=$2 AND current AND enabled AND fingerprint=$3 FOR SHARE", shop, provider, r.config.Gateways[provider].fingerprint()).Scan(&gateway)
+	err = r.tx.QueryRowContext(ctx, "SELECT id FROM gateway_settings WHERE shop_id=$1 AND provider=$2 AND current AND enabled AND fingerprint=$3 FOR SHARE", shop, provider, r.config.Gateways[provider].fingerprint()).Scan(&gateway)
 	if err == sql.ErrNoRows {
 		return "", problem(409, "GATEWAY_NOT_READY", "errors.gateway_not_ready")
 	}
 	if err != nil {
 		return "", err
 	}
-	if !r.acceptsAmount(provider, amount) {
+	if !reconcile.AcceptsAmount(selected.Mode, amount) {
 		return "", problem(422, "PAYMENT_AMOUNT_UNSUPPORTED", "errors.payment_amount_unsupported")
 	}
 	return gateway, nil
@@ -123,8 +115,4 @@ func (r *request) CancelOrder(ctx context.Context, in orders.CancelOrderInput) e
 		return r.enqueue("cancel", id, time.Now())
 	}
 	return nil
-}
-
-func (r *request) acceptsAmount(name string, amount int64) bool {
-	return r.config.Gateways[name].Endpoint != "" || reconcile.AcceptsAmount(name, amount)
 }

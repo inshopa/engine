@@ -41,8 +41,23 @@ func (s *Server) storefront(m *http.ServeMux) {
 		Resolve:      func(req *http.Request) (string, error) { return buyerRequest(req).scope, nil },
 		Authenticate: func(req *http.Request) (storefront.Actor[*request], error) { return buyerRequest(req).actor() },
 		Prepare:      func(r *request, _ string) *request { return r },
-		Offer:        func(*http.Request, string, int64) *snapppay.Offer { return nil },
-		Changed:      func(v any) error { return &changedQuote{v} },
+		Offer: func(req *http.Request, shop string, total int64) *snapppay.Offer {
+			r := buyerRequest(req)
+			if r.scope != shop {
+				return nil
+			}
+			methods, err := r.paymentMethods()
+			if err != nil {
+				return nil
+			}
+			for _, m := range methods {
+				if m.Provider == "snapppay" {
+					return r.snappOffer(total)
+				}
+			}
+			return nil
+		},
+		Changed: func(v any) error { return &changedQuote{v} },
 		Payment: func(w http.ResponseWriter, req *http.Request, buyer orders.Buyer, order, attempt string) {
 			buyerRequest(req).paymentInfo(w, buyer, order, attempt)
 		},
@@ -62,14 +77,13 @@ func (s *Server) storefront(m *http.ServeMux) {
 		Detail: func(req *http.Request, _ reader, d orders.Details) object {
 			out := management.OrderDetail(d, json.RawMessage("{}"), "پرداخت در حال بررسی است")
 			if d.Retry {
-				if methods, e := buyerRequest(req).methods(); e == nil {
-					available := methods[:0]
-					for _, method := range methods {
-						if buyerRequest(req).acceptsAmount(method, d.Total) {
-							available = append(available, method)
-						}
+				r := buyerRequest(req)
+				if methods, e := r.paymentMethods(); e == nil {
+					names, offer := reconcile.RetryMethods(methods, d.Total, func(reconcile.Method) *snapppay.Offer { return r.snappOffer(d.Total) })
+					out["retry_methods"] = names
+					if offer != nil {
+						out["snapppay_offer"] = offer
 					}
-					out["retry_methods"] = available
 				}
 			}
 			return out
@@ -138,7 +152,22 @@ func (r *request) actor() (storefront.Actor[*request], error) {
 	return a, nil
 }
 
+func (r *request) snappOffer(total int64) *snapppay.Offer {
+	g := r.config.Gateways["snapppay"]
+	if g.Endpoint != "" {
+		return nil
+	}
+	return reconcile.Offer(r.Context(), snapppay.Client{Transport: r.paymentTransport}, snapppay.ServiceURL(g.BaseURL), g.Snapp, total)
+}
 func (r *request) methods() ([]string, error) {
+	methods, err := r.paymentMethods()
+	names := make([]string, len(methods))
+	for i, m := range methods {
+		names[i] = m.Provider
+	}
+	return names, err
+}
+func (r *request) paymentMethods() ([]reconcile.Method, error) {
 	var db interface {
 		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	} = r.DB
@@ -150,14 +179,14 @@ func (r *request) methods() ([]string, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	methods := []string{}
+	methods := []reconcile.Method{}
 	for rows.Next() {
 		var name, fingerprint string
 		if err = rows.Scan(&name, &fingerprint); err != nil {
 			return nil, err
 		}
 		if g, ok := r.config.Gateways[name]; ok && g.fingerprint() == fingerprint {
-			methods = append(methods, name)
+			methods = append(methods, reconcile.Method{Provider: name, Mode: g.mode(name)})
 		}
 	}
 	return methods, rows.Err()
