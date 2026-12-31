@@ -205,3 +205,15 @@ func (s Store) WithdrawRequestLock(ctx context.Context, in payments.WithdrawRequ
 	v, err := s.q.RefundWithdrawRequestLock(ctx, dbquery.RefundWithdrawRequestLockParams(in))
 	return payments.WithdrawRequestLockRecord(v), Missing(err)
 }
+
+type CheckoutResult dbquery.CheckoutResultRow
+
+// Shop may be empty only for an authenticated platform-wide buyer.
+func (s Store) Checkout(ctx context.Context, shop, buyer, order, attempt string) (CheckoutResult, error) {
+	row, err := s.q.CheckoutResult(ctx, dbquery.CheckoutResultParams{ShopID: shop, BuyerID: buyer, OrderID: order, AttemptID: attempt})
+	return CheckoutResult(row), Missing(err)
+}
+func (s Store) LockVerificationOrder(ctx context.Context, in payments.LockVerificationOrderInput) (payments.LockVerificationOrderRecord, error) {
+	v, err := s.q.LockVerificationOrder(ctx, dbquery.LockVerificationOrderParams(in))
+	return payments.LockVerificationOrderRecord{Status: v.Status, ShopID: v.ShopID, AcceptedPaymentAttemptID: value.String(v.AcceptedPaymentAttemptID), ExpiresAt: v.ExpiresAt}, Missing(err)
+}

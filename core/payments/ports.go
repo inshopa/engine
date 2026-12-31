@@ -25,7 +25,7 @@ type Settlement interface {
 	NewID() string
 	Release(context.Context, string) error
 	Reacquire(context.Context, string) (bool, error)
-	Paid(context.Context, string, string, string, string) error
+	Paid(context.Context, string, string, string) error
 	Resolution(context.Context, string, string) error
 	Verified(context.Context, string, string, string, int64) error
 }
@@ -114,6 +114,7 @@ type LockAttemptAmountRecord struct {
 
 type LockVerificationOrderInput struct {
 	OrderID string
+	ShopID  string
 }
 
 type LockVerificationOrderRecord struct {
@@ -121,7 +122,6 @@ type LockVerificationOrderRecord struct {
 	ShopID                   string
 	AcceptedPaymentAttemptID value.String
 	ExpiresAt                time.Time
-	OwnerUserID              string
 }
 
 type MarkFailedReferenceInput struct {

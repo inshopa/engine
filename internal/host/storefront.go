@@ -43,8 +43,8 @@ func (s *Server) storefront(m *http.ServeMux) {
 		Prepare:      func(r *request, _ string) *request { return r },
 		Offer:        func(*http.Request, string, int64) *snapppay.Offer { return nil },
 		Changed:      func(v any) error { return &changedQuote{v} },
-		Payment: func(w http.ResponseWriter, req *http.Request, order, attempt string) {
-			buyerRequest(req).paymentInfo(w, order, attempt)
+		Payment: func(w http.ResponseWriter, req *http.Request, buyer orders.Buyer, order, attempt string) {
+			buyerRequest(req).paymentInfo(w, buyer, order, attempt)
 		},
 		Refresh: func(req *http.Request, b orders.Buyer) error {
 			r := buyerRequest(req)
@@ -120,7 +120,7 @@ func (r *request) actor() (storefront.Actor[*request], error) {
 		return a, err
 	}
 	a.UserID, a.PhoneVerified = session.commerceID, session.verified
-	r.commerceBuyer = a.UserID
+
 	a.ShopID = r.scope
 	u, _ := url.Parse(r.Config.PublicURL)
 	a.Host = u.Host
@@ -210,29 +210,29 @@ func locations(w http.ResponseWriter, req *http.Request) {
 	send(w, 200, object{"local_test_fixture": false, "provinces": provinces})
 }
 
-func (r *request) paymentInfo(w http.ResponseWriter, order, attempt string) {
+func (r *request) paymentInfo(w http.ResponseWriter, buyer orders.Buyer, order, attempt string) {
 	r.process("payment", attempt)
-	var raw []byte
-	var status, ref, target string
-	var payable bool
-	err := r.DB.QueryRowContext(r.Context(), `SELECT a.status,coalesce(a.provider_reference,''),coalesce(a.redirect_url,''),o.status='pending' AND a.status='pending' AND o.expires_at>now(),jsonb_strip_nulls(jsonb_build_object('order_id',o.id,'attempt_id',a.id,'provider',a.provider,'provider_mode',a.provider_mode,'payment_status',a.status,'expires_at',o.expires_at,
- 'payment_url',CASE WHEN o.status='pending' AND a.status='pending' AND o.expires_at>now() THEN a.details->'url' END,
- 'payment_form',CASE WHEN o.status='pending' AND a.status='pending' AND o.expires_at>now() THEN a.details->'form' END))
- FROM payment_attempts a JOIN orders o ON (o.shop_id,o.id)=(a.shop_id,a.order_id)
- WHERE a.shop_id=$1 AND a.id=$2 AND a.order_id=$3 AND o.buyer_user_id=$4`, r.scope, attempt, order, r.commerceBuyer).Scan(&status, &ref, &target, &payable, &raw)
+	v, err := commercepg.New(r.DB).Checkout(r.Context(), r.scope, buyer.UserID, order, attempt)
 	if err != nil {
 		fail(w, r.Request, err)
 		return
 	}
-	var out object
-	if e := json.Unmarshal(raw, &out); e != nil {
-		fail(w, r.Request, e)
-		return
-	}
-	mode, _ := out["provider_mode"].(string)
-	if payable && mode != "custom" && mode != "custom_sandbox" {
-		delete(out, "payment_url")
-		delete(out, "payment_form")
+	status, mode, ref, target := v.Status, v.ProviderMode, v.ProviderReference.String, v.RedirectUrl.String
+	out := object{"order_id": order, "attempt_id": attempt, "provider": v.Provider, "provider_mode": mode, "payment_status": status, "expires_at": v.ExpiresAt}
+	if v.Payable && (mode == "custom" || mode == "custom_sandbox") {
+		var raw []byte
+		err = r.DB.QueryRowContext(r.Context(), `SELECT jsonb_strip_nulls(jsonb_build_object('payment_url',a.details->'url','payment_form',a.details->'form')) FROM payment_attempts a JOIN orders o ON (o.shop_id,o.id)=(a.shop_id,a.order_id) WHERE a.shop_id=$1 AND a.id=$2 AND o.id=$3 AND o.buyer_user_id=$4 AND o.status='pending' AND o.expires_at>now() AND a.status='pending'`, r.scope, attempt, order, buyer.UserID).Scan(&raw)
+		if err != nil && err != sql.ErrNoRows {
+			fail(w, r.Request, err)
+			return
+		}
+		if err == nil {
+			if err = json.Unmarshal(raw, &out); err != nil {
+				fail(w, r.Request, err)
+				return
+			}
+		}
+	} else if v.Payable {
 		if mode == "pasargad" {
 			if _, _, err := r.load(attempt); err != nil {
 				fail(w, r.Request, err)

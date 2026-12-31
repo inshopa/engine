@@ -171,3 +171,16 @@ SELECT a.id FROM orders o JOIN payment_attempts a ON (o.shop_id,o.id)=(a.shop_id
 WHERE o.shop_id=sqlc.arg(shop_id) AND o.buyer_user_id=sqlc.arg(buyer_id) AND o.id=sqlc.arg(order_id)
 AND a.status IN ('pending','unknown')
 ORDER BY a.created_at DESC,a.id DESC LIMIT 1;
+
+-- name: CheckoutResult :one
+SELECT a.status,a.provider_reference,o.expires_at,a.provider,a.provider_mode,a.redirect_url,
+ o.status AS order_status, (o.status='pending' AND a.status='pending' AND o.expires_at>now())::boolean AS payable
+FROM orders o JOIN payment_attempts a ON (a.shop_id,a.order_id)=(o.shop_id,o.id)
+WHERE o.id=sqlc.arg(order_id) AND a.id=sqlc.arg(attempt_id)
+ AND o.buyer_user_id=sqlc.arg(buyer_id)
+ AND (sqlc.arg(shop_id)::text='' OR o.shop_id::text=sqlc.arg(shop_id));
+
+-- name: LockVerificationOrder :one
+SELECT status,shop_id,accepted_payment_attempt_id,expires_at FROM orders
+WHERE id=sqlc.arg(order_id) AND (sqlc.arg(shop_id)::text='' OR shop_id::text=sqlc.arg(shop_id))
+FOR UPDATE;

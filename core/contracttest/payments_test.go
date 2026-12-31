@@ -48,7 +48,7 @@ func (l *ledger) ConsumeReservations(context.Context, payments.ConsumeReservatio
 	return nil
 }
 func (*ledger) AcceptPayment(context.Context, payments.AcceptPaymentInput) error { return nil }
-func (l *ledger) Paid(context.Context, string, string, string, string) error     { l.paid++; return nil }
+func (l *ledger) Paid(context.Context, string, string, string) error             { l.paid++; return nil }
 func (*ledger) Verified(context.Context, string, string, string, int64) error    { return nil }
 func TestSettlement(t *testing.T) {
 	l := &ledger{}

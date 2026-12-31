@@ -91,7 +91,7 @@ type request struct {
 	grant      *dashboard.Claims
 	buyerGrant *dashboard.Claims
 	commercepg.Store
-	scope, commerceBuyer string
+	scope string
 	*Server
 	*http.Request
 	shop   string

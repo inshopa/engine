@@ -2,7 +2,7 @@ package host
 
 import (
 	"context"
-	"database/sql"
+
 	"inshopa.ir/engine/commercepg"
 	"time"
 
@@ -24,9 +24,13 @@ func (r *request) settle(in p.Evidence) (bool, error) {
 func (r *request) Now() time.Time { return time.Now() }
 func (r *request) NewID() string  { return uuid() }
 func (r *request) LockVerificationOrder(ctx context.Context, in p.LockVerificationOrderInput) (p.LockVerificationOrderRecord, error) {
-	var x p.LockVerificationOrderRecord
-	e := r.tx.QueryRowContext(ctx, "SELECT status,shop_id,accepted_payment_attempt_id,expires_at FROM orders WHERE shop_id=shop_uuid($1) AND id=$2 FOR UPDATE", r.shop, in.OrderID).Scan(&x.Status, &x.ShopID, (*sql.NullString)(&x.AcceptedPaymentAttemptID), &x.ExpiresAt)
-	return x, e
+	in.ShopID = r.scope
+	if in.ShopID == "" {
+		if err := r.tx.QueryRowContext(ctx, "SELECT shop_uuid($1)", r.shop).Scan(&in.ShopID); err != nil {
+			return p.LockVerificationOrderRecord{}, err
+		}
+	}
+	return r.Store.LockVerificationOrder(ctx, in)
 }
 func (r *request) Release(ctx context.Context, order string) error {
 	return inventory.Release(ctx, r, order)
@@ -37,7 +41,7 @@ func (r *request) Reacquire(ctx context.Context, order string) (bool, error) {
 
 // The standalone host exposes charge disposition through its orders API.
 // Platform notifications, audit and support workflows belong to the private host.
-func (r *request) Paid(ctx context.Context, _ string, shop, order, _ string) error {
+func (r *request) Paid(ctx context.Context, shop, order, _ string) error {
 	return r.record(ctx, shop, events.Paid, order, order)
 }
 func (r *request) Delivered(ctx context.Context, shop, order, aid string) error {

@@ -59,7 +59,8 @@ func (s API[T, R]) checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.Payment(w, r, result.OrderID, result.AttemptID)
+	p.Buyer.ShopID = shop
+	s.Payment(w, r, p.Buyer, result.OrderID, result.AttemptID)
 }
 
 func (s API[T, R]) retryPayment(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +90,7 @@ func (s API[T, R]) retryPayment(w http.ResponseWriter, r *http.Request) {
 		s.Fail(w, r, e)
 		return
 	}
-	s.Payment(w, r, oid, aid)
+	s.Payment(w, r, p.Buyer, oid, aid)
 }
 
 func (s API[T, R]) cancelOrder(w http.ResponseWriter, r *http.Request) {

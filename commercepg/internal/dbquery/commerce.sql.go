@@ -12,6 +12,54 @@ import (
 	"time"
 )
 
+const CheckoutResult = `-- name: CheckoutResult :one
+SELECT a.status,a.provider_reference,o.expires_at,a.provider,a.provider_mode,a.redirect_url,
+ o.status AS order_status, (o.status='pending' AND a.status='pending' AND o.expires_at>now())::boolean AS payable
+FROM orders o JOIN payment_attempts a ON (a.shop_id,a.order_id)=(o.shop_id,o.id)
+WHERE o.id=$1 AND a.id=$2
+ AND o.buyer_user_id=$3
+ AND ($4::text='' OR o.shop_id::text=$4)
+`
+
+type CheckoutResultParams struct {
+	OrderID   string
+	AttemptID string
+	BuyerID   string
+	ShopID    string
+}
+
+type CheckoutResultRow struct {
+	Status            string
+	ProviderReference sql.NullString
+	ExpiresAt         time.Time
+	Provider          string
+	ProviderMode      string
+	RedirectUrl       sql.NullString
+	OrderStatus       string
+	Payable           bool
+}
+
+func (q *Queries) CheckoutResult(ctx context.Context, arg CheckoutResultParams) (CheckoutResultRow, error) {
+	row := q.db.QueryRowContext(ctx, CheckoutResult,
+		arg.OrderID,
+		arg.AttemptID,
+		arg.BuyerID,
+		arg.ShopID,
+	)
+	var i CheckoutResultRow
+	err := row.Scan(
+		&i.Status,
+		&i.ProviderReference,
+		&i.ExpiresAt,
+		&i.Provider,
+		&i.ProviderMode,
+		&i.RedirectUrl,
+		&i.OrderStatus,
+		&i.Payable,
+	)
+	return i, err
+}
+
 const CommerceAcceptPayment = `-- name: CommerceAcceptPayment :exec
 UPDATE orders SET status='paid',accepted_payment_attempt_id=$1 WHERE id=$2
 `
@@ -841,6 +889,36 @@ type CommerceSetFulfillmentParams struct {
 func (q *Queries) CommerceSetFulfillment(ctx context.Context, arg CommerceSetFulfillmentParams) error {
 	_, err := q.db.ExecContext(ctx, CommerceSetFulfillment, arg.FulfillmentStatus, arg.Tracking, arg.OrderID)
 	return err
+}
+
+const LockVerificationOrder = `-- name: LockVerificationOrder :one
+SELECT status,shop_id,accepted_payment_attempt_id,expires_at FROM orders
+WHERE id=$1 AND ($2::text='' OR shop_id::text=$2)
+FOR UPDATE
+`
+
+type LockVerificationOrderParams struct {
+	OrderID string
+	ShopID  string
+}
+
+type LockVerificationOrderRow struct {
+	Status                   string
+	ShopID                   string
+	AcceptedPaymentAttemptID sql.NullString
+	ExpiresAt                time.Time
+}
+
+func (q *Queries) LockVerificationOrder(ctx context.Context, arg LockVerificationOrderParams) (LockVerificationOrderRow, error) {
+	row := q.db.QueryRowContext(ctx, LockVerificationOrder, arg.OrderID, arg.ShopID)
+	var i LockVerificationOrderRow
+	err := row.Scan(
+		&i.Status,
+		&i.ShopID,
+		&i.AcceptedPaymentAttemptID,
+		&i.ExpiresAt,
+	)
+	return i, err
 }
 
 const PaymentBuyerRefreshAttempt = `-- name: PaymentBuyerRefreshAttempt :one

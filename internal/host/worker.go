@@ -142,6 +142,7 @@ func (r *request) load(key string) (operation, string, error) {
 	if e != nil {
 		return a, status, e
 	}
+	r.scope = a.Scope
 	g, ok := r.config.Gateways[a.Provider]
 	if !ok || g.fingerprint() != fingerprint {
 		found := false

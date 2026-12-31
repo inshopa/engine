@@ -76,7 +76,7 @@ func settle(ctx context.Context, s payments.Settlement, in payments.Evidence) (b
 		if err = s.AcceptPayment(ctx, payments.AcceptPaymentInput{AttemptID: value.String{String: aid, Valid: true}, OrderID: orderID}); err != nil {
 			return false, err
 		}
-		if err = s.Paid(ctx, order.OwnerUserID, order.ShopID, orderID, aid); err != nil {
+		if err = s.Paid(ctx, order.ShopID, orderID, aid); err != nil {
 			return false, err
 		}
 	} else {

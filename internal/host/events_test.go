@@ -73,7 +73,7 @@ func TestEventOutbox(t *testing.T) {
 		t.Fatal(e)
 	}
 	r := request{Server: s, Request: httptest.NewRequest("POST", "/", nil), shop: shop}
-	emit := func() error { return r.Paid(ctx, "", sid, order, uuid()) }
+	emit := func() error { return r.Paid(ctx, sid, order, uuid()) }
 	aborted := errors.New("abort")
 	if e = r.atomic(func() error {
 		if e := emit(); e != nil {

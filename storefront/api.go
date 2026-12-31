@@ -45,7 +45,7 @@ type API[T Tx, R orders.Reader] struct {
 	Prepare      func(T, string) T
 	Offer        func(*http.Request, string, int64) *snapppay.Offer
 	Changed      func(any) error
-	Payment      func(http.ResponseWriter, *http.Request, string, string)
+	Payment      func(http.ResponseWriter, *http.Request, orders.Buyer, string, string)
 	Refresh      func(*http.Request, orders.Buyer) error
 	Orders       func() R
 	Detail       func(*http.Request, R, orders.Details) map[string]any
