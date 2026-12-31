@@ -363,10 +363,30 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 		if err != nil || len(b.Lines) != 2 {
 			t.Fatal(err, b)
 		}
+		seen := map[string]bool{}
 		for _, line := range b.Lines {
-			if line.Variant == otherVariant && (line.Brand != "Brand" || line.ProductType != 2) {
-				t.Fatal(line)
+			if seen[line.Variant] {
+				t.Fatal("duplicate", line)
 			}
+			seen[line.Variant] = true
+			switch line.Variant {
+			case otherVariant:
+				if line.Brand != "Brand" || line.ProductType != 2 || line.Category != "special" || line.Commission != 203 || line.Price != 10000 {
+					t.Fatal(line)
+				}
+			case variant:
+				if line.Brand != "" || line.ProductType != 0 || line.Category != "books" || line.Commission != 100 || line.Price != 30000 {
+					t.Fatal(line)
+				}
+			default:
+				t.Fatal("unexpected variant", line)
+			}
+		}
+		code, detail := visit("GET", "/v1/me/orders/"+order, sessions[0], "", nil)
+		snap, _ := detail["snapshot"].(object)
+		items, _ := snap["items"].([]any)
+		if _, leaked := snap["_gateway"]; code != 200 || leaked || len(items) != 2 {
+			t.Fatal("buyer snapshot", code, leaked, len(items))
 		}
 		for range 2 {
 			code, v = visit("POST", "/v1/me/orders/"+order+"/payment-attempts", sessions[0], "retry-basket", object{"payment_method": "snapppay"})
@@ -435,6 +455,11 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 		})
 	}
 	if tc.run != nil {
+		if tc.provider == "digipay" {
+			if _, err = db.Exec("UPDATE products SET digipay_brand='Original',digipay_product_type=2 WHERE shop_id=$1", shop); err != nil {
+				t.Fatal(err)
+			}
+		}
 		tc.run(t, s, shop, key, func() (int, object) {
 			return visit("POST", cart+"/checkout", sessions[0], "recovery-order", object{"quote_id": quotes[0], "payment_method": tc.provider})
 		})

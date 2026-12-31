@@ -30,11 +30,21 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 			response = `{"access_token":"token"}`
 		case "/digipay/api/tickets/business":
 			starts++
-			var in struct{ ProviderID string }
+			var in struct {
+				ProviderID       string
+				BasketDetailsDto struct{ Items []digipay.Item }
+			}
 			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
 				t.Fatal(err)
 			}
 			aid = in.ProviderID
+			var variant string
+			if err := s.DB.QueryRow("SELECT i.variant_id FROM order_items i JOIN payment_attempts a ON a.order_id=i.order_id WHERE a.id=$1", aid).Scan(&variant); err != nil {
+				t.Fatal(err)
+			}
+			if len(in.BasketDetailsDto.Items) != 1 || in.BasketDetailsDto.Items[0] != (digipay.Item{ProductCode: variant, Brand: "Original", ProductType: 2, Count: 1}) {
+				t.Fatal(in.BasketDetailsDto)
+			}
 			early := url.Values{"type": {"13"}, "result": {"SUCCESS"}, "providerId": {aid}, "amount": {"10100"}, "trackingCode": {tracking}}
 			for range 2 {
 				r := httptest.NewRequest("POST", "/return/"+shop+"/"+aid, strings.NewReader(early.Encode()))
