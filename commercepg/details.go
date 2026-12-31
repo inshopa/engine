@@ -2,6 +2,8 @@ package commercepg
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 
 	"inshopa.ir/engine/commercepg/internal/dbquery"
 	"inshopa.ir/engine/core/orders"
@@ -46,4 +48,36 @@ func (s Store) Items(ctx context.Context, id string) ([]orders.Item, error) {
 }
 func (s Store) Held(ctx context.Context, id string) (bool, error) {
 	return s.q.CommerceReservationsHeld(ctx, dbquery.CommerceReservationsHeldParams{OrderID: id})
+}
+func (s Store) List(ctx context.Context, a orders.Scope, limit, offset int) ([]orders.Summary, error) {
+	if a.Buyer == "" && a.Shop == "" {
+		return nil, orders.ErrAccess
+	}
+	rows, err := s.q.CommerceListOrders(ctx, dbquery.CommerceListOrdersParams{BuyerID: a.Buyer, ShopID: a.Shop, PageLimit: int32(limit), PageOffset: int64(offset)})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]orders.Summary, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, orders.Summary{ID: r.ID, ShopID: r.ShopID, Status: r.Status, Fulfillment: r.FulfillmentStatus, Hold: r.ShipmentHold, Total: r.TotalIrr, Created: r.CreatedAt, Expires: r.ExpiresAt})
+	}
+	return out, nil
+}
+func (s Store) Order(ctx context.Context, a orders.Scope, id string) (orders.Details, error) {
+	if a.Buyer == "" && a.Shop == "" {
+		return orders.Details{}, orders.ErrAccess
+	}
+	r, err := s.q.CommerceGetOrderView(ctx, dbquery.CommerceGetOrderViewParams{OrderID: id, BuyerID: a.Buyer, ShopID: a.Shop})
+	if errors.Is(err, sql.ErrNoRows) {
+		return orders.Details{}, orders.ErrAccess
+	}
+	if err != nil {
+		return orders.Details{}, err
+	}
+
+	d := orders.Details{Summary: orders.Summary{ID: r.ID, ShopID: r.ShopID, Status: r.Status, Fulfillment: r.FulfillmentStatus, Hold: r.ShipmentHold, Total: r.TotalIrr, Created: r.CreatedAt, Expires: r.ExpiresAt}, Shipping: r.ShippingIrr, Tracking: r.Tracking, Buyer: r.BuyerSnapshot, Snapshot: r.QuoteSnapshot}
+	if r.AcceptedPaymentAttemptID.Valid {
+		d.Accepted = &r.AcceptedPaymentAttemptID.String
+	}
+	return d, nil
 }

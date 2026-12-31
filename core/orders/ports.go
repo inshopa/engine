@@ -78,7 +78,7 @@ type Fulfillment interface {
 	SetFulfillment(ctx context.Context, in SetFulfillmentInput) error
 	Audit(context.Context, string, string, any) error
 	CheckTracking(context.Context, string, string, string, bool) error
-	Delivered(context.Context, string) error
+	Delivered(context.Context, string, string, string) error
 }
 type AdvanceCartInput struct {
 	CartID string

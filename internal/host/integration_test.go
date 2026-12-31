@@ -188,6 +188,9 @@ func testCheckout(t *testing.T, delegated bool) {
 	}
 
 	put(10000)
+	if _, err = db.Exec("INSERT INTO stock_alert_rules(shop_id,variant_id,threshold) VALUES($1,$2,0)", shop, variant); err != nil {
+		t.Fatal(err)
+	}
 	sessions := []string{}
 	quotes := []string{}
 	dest := object{"destination": object{"full_name": "Test Buyer", "province_id": "a", "city_id": "b", "postal_code": "1234567890", "address": "A valid street address"}}
@@ -259,6 +262,14 @@ func testCheckout(t *testing.T, delegated bool) {
 	err = db.QueryRow("SELECT c.id,v.stock_available,(select coalesce(sum(quantity),0) from inventory_reservations where variant_id=v.id and status='held') FROM verified_charges c JOIN product_variants v ON c.shop_id=v.shop_id WHERE c.shop_id=$1 AND c.attempt_id=$2 AND c.disposition='accepted'", shop, aid).Scan(&charge, &stock, &held)
 	if err != nil || stock != 0 || held != 0 || starts.Load() != 1 {
 		t.Fatal("settlement", err, stock, held)
+	}
+	var alerts int
+	if err = db.QueryRow("SELECT count(*) FROM commerce_events WHERE shop_id=$1 AND kind='inventory.low' AND resource_id=$2", shop, variant).Scan(&alerts); err != nil || alerts != 1 {
+		t.Fatal("inventory event", err, alerts)
+	}
+	var paidEvents int
+	if err = db.QueryRow("SELECT count(*) FROM commerce_events WHERE shop_id=$1 AND kind='order.paid' AND resource_id=$2", shop, win.v["order_id"]).Scan(&paidEvents); err != nil || paidEvents != 1 {
+		t.Fatal("payment event", err, paidEvents)
 	}
 	issuer := dashboard.Private(dashboard.Random())
 	link := dashboard.Binding{ID: uuid(), Platform: uuid(), Base: "https://engine.example", Shop: shop, Revision: 7}

@@ -2,6 +2,7 @@ package commercepg
 
 import (
 	"context"
+	"time"
 
 	"inshopa.ir/engine/commercepg/internal/dbquery"
 	"inshopa.ir/engine/core/inventory"
@@ -48,4 +49,11 @@ func (s Store) LockReacquisitionItems(ctx context.Context, in inventory.LockReac
 func (s Store) ReacquireVariantStock(ctx context.Context, in inventory.ReacquireVariantStockInput) (int64, error) {
 	v, err := s.q.PaymentReacquireVariantStock(ctx, dbquery.PaymentReacquireVariantStockParams(in))
 	return v, missing(err)
+}
+
+func (s Store) SetEpisode(ctx context.Context, r inventory.Rule) error {
+	return s.StockAlertUpdateEpisode(ctx, StockAlertUpdateEpisodeParams{ShopID: r.Shop, VariantID: r.Variant, IsLow: r.Low, Episode: r.Episode})
+}
+func (s Store) OpenEpisode(ctx context.Context, r inventory.Rule, id string) (time.Time, error) {
+	return s.StockAlertInsertEvent(ctx, StockAlertInsertEventParams{ID: id, ShopID: r.Shop, VariantID: r.Variant, Episode: r.Episode, Available: r.Available, Threshold: r.Threshold})
 }

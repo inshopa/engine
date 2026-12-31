@@ -31,6 +31,7 @@ type Config struct {
 	Storage   Storage
 }
 type Shop struct {
+	Events           EventDestination
 	BuyerAuth        string
 	BuyerEndpoint    string
 	BuyerSecret      string
@@ -94,6 +95,12 @@ func New(db *sql.DB, c Config) (*Server, error) {
 			return nil, fmt.Errorf("each shop requires a unique key of at least 32 bytes")
 		}
 		seen[shop.Key] = true
+		if d := shop.Events; d != (EventDestination{}) {
+			if !trusted(d.Endpoint) || len(d.Secret) < 32 || seen[d.Secret] {
+				return nil, fmt.Errorf("shops.%s.events requires a trusted endpoint and a separate secret of at least 32 bytes", name)
+			}
+			seen[d.Secret] = true
+		}
 		if shop.SMSProvider == "" {
 			shop.SMSProvider = smsIR
 			c.Shops[name] = shop
@@ -115,7 +122,11 @@ func New(db *sql.DB, c Config) (*Server, error) {
 	}
 	s := &Server{DB: db, Config: c}
 	if c.Storage.Bucket != "" {
-		s.storage = newObjects(c.Storage)
+		var err error
+		s.storage, err = newObjects(c.Storage)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if db != nil {
 		if err := s.bootstrap(); err != nil {

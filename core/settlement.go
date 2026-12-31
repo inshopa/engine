@@ -15,7 +15,13 @@ func Settle[T payments.Settlement](ctx context.Context, in payments.Evidence, un
 	case "pending":
 		return false, nil
 	case "unknown":
+		if unresolved == nil {
+			return false, nil
+		}
 		return false, unresolved(ctx, in.AttemptID)
+	case "success", "failed":
+	default:
+		return false, fault.Conflict
 	}
 	return Run(ctx, within, func(ctx context.Context, s T) (bool, error) { return settle(ctx, s, in) })
 }

@@ -64,7 +64,7 @@ func Fulfill(ctx context.Context, store Fulfillment, shop, order string, b Shipm
 		return err
 	}
 	if b.Status == "delivered" && old != "delivered" {
-		if e := store.Delivered(ctx, accepted.String); e != nil {
+		if e := store.Delivered(ctx, shop, order, accepted.String); e != nil {
 			return e
 		}
 	}

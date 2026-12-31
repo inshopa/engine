@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"inshopa.ir/engine/providers/reconcile"
 	"inshopa.ir/engine/providers/zibal"
 )
 
@@ -45,7 +46,7 @@ func (r *request) zibalReference(a operation, status string, form url.Values, ma
 	if e != nil {
 		return e
 	}
-	if !proof.MatchesReference(expected, manual) {
+	if reconcile.Reference(expected, proof, manual) != reconcile.Matched {
 		return conflict
 	}
 	return r.atomic(func() error {

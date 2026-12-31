@@ -63,3 +63,6 @@ WITH ranked AS (
 UPDATE product_images AS photo SET position=(ranked.ordinal-1)::int
 FROM ranked WHERE photo.id=ranked.id
   AND ranked.found;
+
+-- name: MediaDeleteExpiredUploads :many
+DELETE FROM media_uploads WHERE id IN (SELECT id FROM media_uploads WHERE status<>'attached' AND expires_at<now() ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED) RETURNING media_object_id;

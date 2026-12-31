@@ -14,6 +14,7 @@ import (
 	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/core"
 	"inshopa.ir/engine/core/catalog"
+	"inshopa.ir/engine/core/events"
 	"inshopa.ir/engine/core/inventory"
 	"inshopa.ir/engine/core/orders"
 	"inshopa.ir/engine/core/payments"
@@ -188,15 +189,9 @@ func (r *request) Changed(ctx context.Context, variant string) error {
 	if err != nil {
 		return err
 	}
-	low, episode := inventory.NextEpisode(active, enabled, wasLow, stock, threshold, episode)
-	if low == wasLow {
-		return nil
-	}
-	if err = r.StockAlertUpdateEpisode(ctx, commercepg.StockAlertUpdateEpisodeParams{ShopID: sid, VariantID: variant, Episode: episode, IsLow: low}); err != nil || !low {
-		return err
-	}
-	_, err = r.StockAlertInsertEvent(ctx, commercepg.StockAlertInsertEventParams{ID: uuid(), ShopID: sid, VariantID: variant, Episode: episode, Available: stock, Threshold: threshold})
-	return err
+	return inventory.Evaluate(ctx, r.Store, inventory.Rule{Shop: sid, Variant: variant, Active: active, Enabled: enabled, Low: wasLow, Available: stock, Threshold: threshold, Episode: episode}, uuid, func(event string, _ time.Time) error {
+		return r.record(ctx, sid, events.Low, variant, event)
+	})
 }
 func (r *request) page() (int, int) {
 	n, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -212,26 +207,37 @@ type reader struct {
 	db *sql.DB
 }
 
+func (x reader) name(ctx context.Context, shop string) (string, error) {
+	var name string
+	err := x.db.QueryRowContext(ctx, "SELECT name FROM shops WHERE commerce_id=$1", shop).Scan(&name)
+	return name, err
+}
 func (x reader) List(ctx context.Context, a orders.Scope, limit, offset int) ([]orders.Summary, error) {
-	rows, e := x.db.QueryContext(ctx, `SELECT o.id,o.shop_id,s.name,o.status,o.fulfillment_status,o.shipment_hold,o.total_irr,o.created_at,o.expires_at FROM orders o JOIN shops s ON s.commerce_id=o.shop_id WHERE o.shop_id=$1 AND ($4='' OR o.buyer_user_id::text=$4) ORDER BY o.created_at DESC,o.id DESC LIMIT $2 OFFSET $3`, a.Shop, limit, offset, a.Buyer)
-	if e != nil {
-		return nil, e
+	if a.Shop == "" {
+		return nil, orders.ErrAccess
 	}
-	defer rows.Close()
-	var out []orders.Summary
-	for rows.Next() {
-		var v orders.Summary
-		if e = rows.Scan(&v.ID, &v.ShopID, &v.ShopName, &v.Status, &v.Fulfillment, &v.Hold, &v.Total, &v.Created, &v.Expires); e != nil {
-			return nil, e
-		}
-		out = append(out, v)
+	rows, err := x.Store.List(ctx, a, limit, offset)
+	if err != nil || len(rows) == 0 {
+		return rows, err
 	}
-	return out, rows.Err()
+	name, err := x.name(ctx, a.Shop)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i].ShopName = name
+	}
+	return rows, nil
 }
 func (x reader) Order(ctx context.Context, a orders.Scope, id string) (orders.Details, error) {
-	var d orders.Details
-	e := x.db.QueryRowContext(ctx, `SELECT o.id,o.shop_id,s.name,o.status,o.fulfillment_status,o.shipment_hold,o.total_irr,o.created_at,o.expires_at,o.shipping_irr,o.tracking,o.buyer_snapshot,o.quote_snapshot,o.accepted_payment_attempt_id FROM orders o JOIN shops s ON s.commerce_id=o.shop_id WHERE o.shop_id=$1 AND o.id=$2 AND ($3='' OR o.buyer_user_id::text=$3)`, a.Shop, id, a.Buyer).Scan(&d.ID, &d.ShopID, &d.ShopName, &d.Status, &d.Fulfillment, &d.Hold, &d.Total, &d.Created, &d.Expires, &d.Shipping, &d.Tracking, &d.Buyer, &d.Snapshot, &d.Accepted)
-	return d, e
+	if a.Shop == "" {
+		return orders.Details{}, orders.ErrAccess
+	}
+	d, err := x.Store.Order(ctx, a, id)
+	if err == nil {
+		d.ShopName, err = x.name(ctx, a.Shop)
+	}
+	return d, err
 }
 func (r *request) sellerOrders() (any, error) {
 	n, o := r.page()
@@ -246,7 +252,7 @@ func (r *request) sellerOrder() (any, error) {
 	return management.OrderDetail(d, json.RawMessage("{}"), "پرداخت در حال بررسی است"), nil
 }
 func (r *request) CheckTracking(context.Context, string, string, string, bool) error { return nil }
-func (r *request) Delivered(context.Context, string) error                           { return nil }
+
 func (r *request) fulfill() (any, error) {
 	var b orders.Shipment
 	if r.read(&b) != nil {

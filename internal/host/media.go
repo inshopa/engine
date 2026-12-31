@@ -1,17 +1,15 @@
 package host
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"inshopa.ir/engine/dashboard"
 	"io"
 	"net/http"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	pg "inshopa.ir/engine/commercepg"
+	"inshopa.ir/engine/core/media"
+	"inshopa.ir/engine/dashboard"
 	"inshopa.ir/engine/management"
 )
 
@@ -40,20 +38,17 @@ func (r *request) prepareImage() (any, error) {
 		if e := r.lockProduct(); e != nil {
 			return e
 		}
-		cap, e := r.MediaReadUploadCapacity(r.Context(), pg.MediaReadUploadCapacityParams{ShopID: r.scope, ProductID: product})
-		if e != nil {
-			return e
-		}
-		if cap.ImageCount >= dashboard.MaxImages {
-			return problem(409, "IMAGE_LIMIT_REACHED", "")
-		}
 		if g := r.grant; g != nil {
 			token = r.dashboardKey("upload/" + uid)
 			if e := r.exec("INSERT INTO dashboard_uploads VALUES($1,$2,$3,$4)", uid, g.ID, g.Actor, expires); e != nil {
 				return e
 			}
 		}
-		return r.MediaCreateUpload(r.Context(), pg.MediaCreateUploadParams{UploadID: uid, ShopID: r.scope, ProductID: product, TokenHash: digest(token), ExpiresAt: expires})
+		err := media.Prepare(r.Context(), r.Store, media.Product{Shop: r.scope, ID: product, MaxImages: dashboard.MaxImages}, media.Ticket{ID: uid, TokenHash: digest(token), Expires: expires}, nil)
+		if err == media.Limit {
+			return problem(409, "IMAGE_LIMIT_REACHED", "")
+		}
+		return err
 	})
 	if r.grant != nil {
 		token = ""
@@ -68,7 +63,7 @@ func (s *Server) uploadImage(w http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
 	uid := req.PathValue("uploadId")
 	u, e := pg.New(s.DB).MediaReadUpload(ctx, pg.MediaReadUploadParams{UploadID: uid})
-	if e != nil || u.Status != "pending" || !time.Now().Before(u.ExpiresAt) || !match(u.TokenHash, digest(req.Header.Get("X-Upload-Token"))) {
+	if e != nil || !media.Authorized(u.Status, u.ExpiresAt, time.Now(), u.TokenHash, digest(req.Header.Get("X-Upload-Token"))) {
 		fail(w, req, unauthorized)
 		return
 	}
@@ -86,8 +81,10 @@ func (s *Server) uploadImage(w http.ResponseWriter, req *http.Request) {
 	mid := uuid()
 	key := "catalog/" + shop + "/" + mid + ".jpg"
 	o := s.storage
-	_, e = o.client.PutObject(ctx, &s3.PutObjectInput{Bucket: &o.bucket, Key: &key, ContentType: aws.String("image/jpeg"), Body: bytes.NewReader(data)})
+	hash, e := o.client.PutVerified(ctx, o.bucket, key, data)
 	if e != nil {
+		// This fresh key has not entered a database transaction yet.
+		_ = o.client.Delete(context.WithoutCancel(ctx), o.bucket, key)
 		fail(w, req, e)
 		return
 	}
@@ -101,11 +98,11 @@ func (s *Server) uploadImage(w http.ResponseWriter, req *http.Request) {
 		if e != nil {
 			return e
 		}
-		if locked.Status != "pending" || !time.Now().Before(locked.ExpiresAt) {
+		if !media.Pending(locked.Status, locked.ExpiresAt, time.Now()) {
 			return conflict
 		}
 		v := func(s string) sql.NullString { return sql.NullString{String: s, Valid: true} }
-		if e := r.MediaCreateS3Object(ctx, pg.MediaCreateS3ObjectParams{MediaID: mid, ShopID: shop, Bucket: v(o.bucket), ObjectKey: v(key), Sha256: v(digest(string(data))), Width: int32(width), Height: int32(height), SizeBytes: int64(len(data))}); e != nil {
+		if e := r.MediaCreateS3Object(ctx, pg.MediaCreateS3ObjectParams{MediaID: mid, ShopID: shop, Bucket: v(o.bucket), ObjectKey: v(key), Sha256: v(hash), Width: int32(width), Height: int32(height), SizeBytes: int64(len(data))}); e != nil {
 			return e
 		}
 		return r.MediaMarkUploaded(ctx, pg.MediaMarkUploadedParams{UploadID: uid, MediaID: v(mid)})
@@ -116,7 +113,7 @@ func (s *Server) uploadImage(w http.ResponseWriter, req *http.Request) {
 		defer cancel()
 		var kept bool
 		if err := s.DB.QueryRowContext(check, "SELECT EXISTS(SELECT FROM media_objects WHERE shop_id=$1 AND id=$2)", shop, mid).Scan(&kept); err == nil && !kept {
-			_, _ = o.client.DeleteObject(check, &s3.DeleteObjectInput{Bucket: &o.bucket, Key: &key})
+			_ = o.client.Delete(check, o.bucket, key)
 		}
 		fail(w, req, e)
 		return
@@ -134,53 +131,22 @@ func (r *request) attachImage() (any, error) {
 	if e := r.checkUpload(b.Upload); e != nil {
 		return nil, e
 	}
-	out := management.ProductImage{ID: uuid()}
-	out.URL = "/v1/media/" + out.ID
+	var out management.ProductImage
 	e := r.atomic(func() error {
-		if e := r.lockProduct(); e != nil {
-			return e
+		if err := r.lockProduct(); err != nil {
+			return err
 		}
-		ctx := r.Context()
-		u, e := r.MediaLockAttachUpload(ctx, pg.MediaLockAttachUploadParams{UploadID: b.Upload, ShopID: r.scope, ProductID: product})
-		if e != nil {
-			return e
-		}
-		if u.Status == "attached" {
-			row, e := r.MediaGetAttachedImage(ctx, pg.MediaGetAttachedImageParams{MediaID: u.MediaObjectID})
-			if e != nil {
-				return e
-			}
-			out.ID = row.PID
-			out.URL = "/v1/media/" + row.PID
-			out.Position = int(row.Position)
-			out.Width = int(row.Width)
-			out.Height = int(row.Height)
-			out.SizeBytes = row.SizeBytes
-			return nil
-		}
-		if u.Status != "uploaded" || !u.MediaObjectID.Valid || !time.Now().Before(u.ExpiresAt) {
+		v, err := media.Attach(r.Context(), r.Store, media.Product{Shop: r.scope, ID: product, MaxImages: dashboard.MaxImages}, b.Upload, time.Now, uuid)
+		switch err {
+		case media.Missing:
+			return sql.ErrNoRows
+		case media.Expired:
 			return conflict
-		}
-		pos, e := r.MediaReadImagePosition(ctx, pg.MediaReadImagePositionParams{ShopID: r.scope, ProductID: product})
-		if e != nil {
-			return e
-		}
-		if pos.ImageCount >= dashboard.MaxImages {
+		case media.Limit:
 			return problem(409, "IMAGE_LIMIT_REACHED", "")
 		}
-		mid := u.MediaObjectID.String
-		size, e := r.MediaReadDimensions(ctx, pg.MediaReadDimensionsParams{MediaID: mid})
-		if e != nil {
-			return e
-		}
-		out.Position = int(pos.Position)
-		out.Width = int(size.Width)
-		out.Height = int(size.Height)
-		out.SizeBytes = size.SizeBytes
-		if e := r.MediaAttachImage(ctx, pg.MediaAttachImageParams{ImageID: out.ID, ShopID: r.scope, ProductID: product, MediaID: mid, Position: pos.Position}); e != nil {
-			return e
-		}
-		return r.MediaMarkAttached(ctx, pg.MediaMarkAttachedParams{UploadID: b.Upload})
+		out = management.ProductImage{ID: v.ID, URL: "/v1/media/" + v.ID, Position: v.Position, Width: v.Width, Height: v.Height, SizeBytes: v.SizeBytes}
+		return err
 	})
 	return out, e
 }
@@ -202,11 +168,7 @@ func (r *request) deleteImage() (any, error) {
 		if e := r.lockProduct(); e != nil {
 			return e
 		}
-		mid, e := r.MediaDeleteImage(r.Context(), pg.MediaDeleteImageParams{ShopID: r.scope, ProductID: r.PathValue("productId"), ImageID: r.PathValue("imageId")})
-		if e != nil {
-			return e
-		}
-		return r.MediaDeleteUploadsForObject(r.Context(), pg.MediaDeleteUploadsForObjectParams{MediaID: sql.NullString{String: mid, Valid: true}})
+		return media.Delete(r.Context(), r.Store, media.Product{Shop: r.scope, ID: r.PathValue("productId")}, r.PathValue("imageId"), nil)
 	})
 }
 
@@ -218,7 +180,7 @@ func (s *Server) cleanupImages(ctx context.Context) error {
 	if _, e := s.DB.ExecContext(ctx, "DELETE FROM dashboard_uploads WHERE expires_at<=now()"); e != nil {
 		return e
 	}
-	if _, e := s.DB.ExecContext(ctx, "DELETE FROM media_uploads WHERE status!='attached' AND expires_at<=now()"); e != nil {
+	if e := media.Cleanup(ctx, pg.New(s.DB), nil); e != nil {
 		return e
 	}
 	rows, e := s.DB.QueryContext(ctx, `SELECT id,object_key FROM media_objects m WHERE purpose='product' AND provider='s3' AND bucket=$1 AND NOT EXISTS(SELECT FROM media_uploads WHERE media_object_id=m.id) AND NOT EXISTS(SELECT FROM product_images WHERE media_object_id=m.id) LIMIT 50`, s.storage.bucket)
@@ -231,7 +193,7 @@ func (s *Server) cleanupImages(ctx context.Context) error {
 		if e := rows.Scan(&id, &key); e != nil {
 			return e
 		}
-		if _, e := s.storage.client.DeleteObject(ctx, &s3.DeleteObjectInput{Key: &key, Bucket: &s.storage.bucket}); e != nil {
+		if e := s.storage.client.Delete(ctx, s.storage.bucket, key); e != nil {
 			return e
 		}
 		if _, e := s.DB.ExecContext(ctx, "DELETE FROM media_objects WHERE id=$1", id); e != nil {
@@ -254,15 +216,9 @@ func (s *Server) getImage(w http.ResponseWriter, req *http.Request) {
 		fail(w, req, sql.ErrNoRows)
 		return
 	}
-	v, e := s.storage.client.GetObject(req.Context(), &s3.GetObjectInput{Bucket: &s.storage.bucket, Key: &key})
+	raw, e := s.storage.client.Get(req.Context(), s.storage.bucket, key, n, hash)
 	if e != nil {
 		fail(w, req, e)
-		return
-	}
-	defer v.Body.Close()
-	raw, e := io.ReadAll(io.LimitReader(v.Body, n+1))
-	if e != nil || int64(len(raw)) != n || digest(string(raw)) != hash {
-		fail(w, req, conflict)
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")

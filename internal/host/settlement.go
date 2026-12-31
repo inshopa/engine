@@ -3,15 +3,17 @@ package host
 import (
 	"context"
 	"database/sql"
+	"time"
+
 	"inshopa.ir/engine/core"
+	"inshopa.ir/engine/core/events"
 	"inshopa.ir/engine/core/inventory"
 	"inshopa.ir/engine/core/orders"
 	p "inshopa.ir/engine/core/payments"
-	"time"
 )
 
 func (r *request) settle(in p.Evidence) (bool, error) {
-	if in.Outcome != "success" && in.Outcome != "failed" || in.Reference == "" {
+	if !p.Final(in.Outcome) || in.Reference == "" {
 		return false, invalid
 	}
 	return core.Settle(r.Context(), in, nil, func(ctx context.Context, op func(*request) error) error {
@@ -34,7 +36,12 @@ func (r *request) Reacquire(ctx context.Context, order string) (bool, error) {
 
 // The standalone host exposes charge disposition through its orders API.
 // Platform notifications, audit and support workflows belong to the private host.
-func (r *request) Paid(context.Context, string, string, string, string) error    { return nil }
+func (r *request) Paid(ctx context.Context, _ string, shop, order, _ string) error {
+	return r.record(ctx, shop, events.Paid, order, order)
+}
+func (r *request) Delivered(ctx context.Context, shop, order, _ string) error {
+	return r.record(ctx, shop, events.Delivered, order, order)
+}
 func (r *request) Resolution(context.Context, string, string) error              { return nil }
 func (r *request) Verified(context.Context, string, string, string, int64) error { return nil }
 func (r *request) expire(order string) error {

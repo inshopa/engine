@@ -16,6 +16,7 @@ import (
 	"inshopa.ir/engine/providers/bankipg"
 	"inshopa.ir/engine/providers/digipay"
 	"inshopa.ir/engine/providers/payping"
+	"inshopa.ir/engine/providers/reconcile"
 	"inshopa.ir/engine/providers/snapppay"
 	"inshopa.ir/engine/providers/torobpay"
 	"inshopa.ir/engine/providers/zarinpal"
@@ -129,22 +130,12 @@ func (g Gateway) call(ctx context.Context, a operation) (result, error) {
 			if e != nil {
 				return out, e
 			}
-			x, e := c.Verify(ctx, zibal.Payment{Merchant: g.Merchant, AmountIRR: a.Amount, TrackID: n, OrderID: a.Attempt})
+			expected := zibal.Payment{Merchant: g.Merchant, AmountIRR: a.Amount, TrackID: n, OrderID: a.Attempt}
+			x, e := c.Verify(ctx, expected)
 			if e != nil {
 				return out, e
 			}
-			switch x.State {
-			case zibal.StateVerified:
-				if x.TrackID != n || x.AmountIRR != a.Amount || x.OrderID != a.Attempt || !x.StatusKnown || x.Status != 1 {
-					return out, invalid
-				}
-				out.Outcome = "success"
-			case zibal.StateFailed:
-				if x.TrackID != n {
-					return out, invalid
-				}
-				out.Outcome = "failed"
-			}
+			out.Outcome = reconcile.Zibal(expected, x)
 		}
 	case "zarinpal":
 		c := zarinpal.New(g.Sandbox)
@@ -156,22 +147,7 @@ func (g Gateway) call(ctx context.Context, a operation) (result, error) {
 			out.Reference = x.Authority
 			out.URL, err = c.RedirectURL(x.Authority)
 		} else {
-			x, e := c.Inquiry(ctx, g.Merchant, ref)
-			if e != nil || x.Code != 100 {
-				return out, invalid
-			}
-			switch x.Status {
-			case "FAILED", "REVERSED":
-				out.Outcome = "failed"
-			case "PAID", "VERIFIED":
-				y, e := c.Verify(ctx, g.Merchant, ref, a.Amount)
-				if e != nil {
-					return out, e
-				}
-				if y.Code == 100 && y.ReferenceID > 0 || y.Code == 101 && (y.ReferenceID > 0 || x.Status == "VERIFIED") {
-					out.Outcome = "success"
-				}
-			}
+			out.Outcome, err = reconcile.Zarinpal(ctx, c, g.Merchant, ref, a.Amount)
 		}
 	case "payping":
 		c := payping.Client{}
@@ -179,25 +155,7 @@ func (g Gateway) call(ctx context.Context, a operation) (result, error) {
 			out.Reference, _, err = c.Request(ctx, g.Merchant, a.Amount, a.Callback, a.Attempt, phone, q.Destination.FullName)
 			out.URL = payping.StartURL(out.Reference)
 		} else {
-			x, e := c.Report(ctx, g.Merchant, ref)
-			if e != nil || x.Code != ref || x.ClientRefID != a.Attempt || x.Amount != a.Amount || x.Status == nil {
-				return out, invalid
-			}
-			switch *x.Status {
-			case 10, 30:
-				out.Outcome = "failed"
-			case 15, 25:
-				out.Outcome = "success"
-			case 5:
-				n, e := strconv.ParseInt(x.RefID, 10, 64)
-				if e != nil || n <= 0 {
-					return out, invalid
-				}
-				y, e := c.Verify(ctx, g.Merchant, ref, n, a.Amount)
-				if e == nil && y.ClientRefID == a.Attempt && y.Code == ref && y.Amount == a.Amount/10 && y.PaymentRefID == n {
-					out.Outcome = "success"
-				}
-			}
+			out.Outcome, err = reconcile.Payping(ctx, c, g.Merchant, ref, a.Attempt, a.Amount, 0)
 		}
 	case "snapppay":
 		s, e := (snapppay.Client{}).Login(ctx, snapppay.ServiceURL(g.BaseURL), g.Snapp)
@@ -327,18 +285,21 @@ func (g Gateway) bank(ctx context.Context, a operation, phone string) (result, e
 }
 
 func (g Gateway) exchange(ctx context.Context, in, out any) error {
+	return signedExchange(ctx, g.Endpoint, g.Secret, "", in, out)
+}
+func signedExchange(ctx context.Context, endpoint, secret, prefix string, in, out any) error {
 	data, e := json.Marshal(in)
 	if e != nil {
 		return e
 	}
-	req, e := http.NewRequestWithContext(ctx, "POST", g.Endpoint, bytes.NewReader(data))
+	req, e := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(data))
 	if e != nil {
 		return e
 	}
 	t := strconv.FormatInt(time.Now().Unix(), 10)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Engine-Time", t)
-	req.Header.Set("X-Engine-Signature", mac(g.Secret, t+"."+string(data)))
+	req.Header.Set("X-Engine-Signature", mac(secret, prefix+t+"."+string(data)))
 	client := http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, e := client.Do(req)
 	if e != nil {

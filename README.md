@@ -74,6 +74,44 @@ Use `worker` for a separate process with the same configuration.
   Keep Engine calls on the server. Check shop staff permissions before
   calling management functions. Never forward arbitrary browser JSON or paths.
 
+## Optional commerce events
+
+Requires the current Engine source with shared migration `002_events.sql`
+and the matching server SDK. Engine 0.4.0 rejects the new setting. Apply
+the database migrations before starting the updated server and worker.
+Omit `events` for local operation with no webhook. To opt in, add this
+fragment inside one shop in private `engine.json` and restart its workers.
+
+```json
+{
+  "events": {
+    "endpoint": "https://shop.example.com/api/commerce-events",
+    "secret": "<replace with an independent random secret of at least 32 bytes>"
+  }
+}
+```
+
+Use a distinct secret per shop. Keep it on the servers. Pass the persistent
+shop ID from `engine shops list` to the SDK even for `shops.default`.
+Expose `store.handleEvent(request)` from `@inshopa/api-client/backend` on
+the configured POST route. Use HTTPS (loopback HTTP for local tests).
+The receiver verifies the signature and shop and calls your `events.applyOnce`.
+In one database transaction, insert the receipt keyed by `(shop, id)` and
+schedule the local effect only for a new receipt. Return normally on a duplicate.
+Throw on failure so Engine retries.
+
+Each event contains `id`, `shop`, `type`, `resource` and `created`. The resource
+is the order ID for `order.paid` and `order.delivered` or the variant ID for
+`inventory.low`. A restock can start a new low-stock episode with a fresh ID.
+The worker signs `event.v1.<unix-seconds>.<raw-body>` with HMAC-SHA256
+and sends the time and hex signature in `X-Engine-Time` and `X-Engine-Signature`.
+Keep clocks within 60 seconds. Acknowledge with HTTP 200 and JSON `{"id":"<event-id>"}`.
+A lost response can produce another delivery with the same ID. Delivery order
+is not guaranteed. Checkout never waits on the endpoint. Removing the endpoint
+pauses pending deliveries. Restoring the same URL resumes them. A different URL
+does not receive the old backlog, and events created without a destination
+stay local.
+
 ## Buyer storefront
 
 Use the [storefront API](storefront/openapi.json) for catalog, cart, shipping,

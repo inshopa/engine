@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"maps"
-
 	"net/http"
 	"net/url"
 	"strconv"
@@ -23,6 +22,11 @@ func (r *request) enqueue(kind, key string, due time.Time) error {
 	return r.exec(`INSERT INTO engine.jobs(shop,id,kind,payload,due) VALUES($1,$2,$3,jsonb_build_object('key',$4::text),$5)`, r.shop, kind+"-"+key, kind, key, due)
 }
 func (s *Server) Work(ctx context.Context) {
+	for shop, cfg := range s.Config.Shops {
+		if cfg.Events.Endpoint != "" {
+			go s.eventWorker(ctx, shop, cfg.Events)
+		}
+	}
 	if s.storage != nil {
 		go func() {
 			tick := time.NewTicker(time.Minute)
@@ -110,7 +114,7 @@ func (r *request) process(kind, key string) {
 	if done {
 		r.DB.ExecContext(ctx, "DELETE FROM engine.jobs WHERE shop=$1 AND id=$2 AND tries=$3", r.shop, job, tries)
 	} else {
-		r.DB.ExecContext(ctx, "UPDATE engine.jobs SET due=now()+make_interval(secs=>$4) WHERE shop=$1 AND id=$2 AND tries=$3 AND due>now()", r.shop, job, tries, 1<<min(tries, 8))
+		r.DB.ExecContext(ctx, "UPDATE engine.jobs SET due=now()+make_interval(secs=>$4) WHERE shop=$1 AND id=$2 AND tries=$3 AND due>now()", r.shop, job, tries, payments.RetryDelay(tries, 256*time.Second).Seconds())
 	}
 }
 func (r *request) load(key string) (operation, string, error) {
@@ -159,8 +163,17 @@ func (r *request) pay(key string) bool {
 	if !ok {
 		return false
 	}
-	switch status {
-	case "initiating":
+	canInquire := g.Inquiry
+	if g.Endpoint == "" {
+		canInquire = status != "unknown" && payments.CanPoll(a.Provider, a.Reference != "", false)
+	}
+	a.Operation = payments.NextWork("payment", status, canInquire, len(a.Return) > 0)
+	switch a.Operation {
+	case "stop":
+		return true
+	case "wait":
+		return a.Provider == "bale" || a.Provider == "saman"
+	case "start":
 		res, e := r.DB.ExecContext(ctx, `UPDATE engine.payment_attempts a SET status='unknown' FROM engine.orders o WHERE a.shop_id=shop_uuid($1) AND a.id=$2 AND a.status='initiating'
  AND (o.shop_id,o.id)=(a.shop_id,a.order_id) AND o.status='pending' AND o.expires_at>now()`, r.shop, key)
 		if e != nil {
@@ -168,23 +181,6 @@ func (r *request) pay(key string) bool {
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return true
-		}
-		a.Operation = "start"
-	case "unknown":
-		if !g.Inquiry || g.Endpoint == "" {
-			return true
-		}
-		a.Operation = "inquiry"
-	default:
-		a.Operation = "verify"
-		if len(a.Return) == 0 {
-			if a.Provider == "bale" || a.Provider == "saman" {
-				return true
-			}
-			if a.Provider == "digipay" || a.Provider == "behpardakht" || g.Endpoint != "" && !g.Inquiry {
-				return false
-			}
-			a.Operation = "inquiry"
 		}
 	}
 	a.OperationID = key
@@ -206,7 +202,7 @@ func (r *request) pay(key string) bool {
 			return false
 		}
 	}
-	if v.Outcome == "success" || v.Outcome == "failed" {
+	if payments.Final(v.Outcome) {
 		ok, e := r.settle(payments.Evidence{AttemptID: key, Reference: v.Reference, Amount: v.Amount, Outcome: v.Outcome})
 		return e == nil && ok
 	}
@@ -439,19 +435,19 @@ func (r *request) cancelGateway(key string) bool {
 	var claimed string
 	e = r.DB.QueryRowContext(r.Context(), `UPDATE engine.payment_attempts SET details=jsonb_set(details,'{cancellation}','"unknown"')
  WHERE shop_id=shop_uuid($1) AND id=$2 AND status='pending' AND NOT details ? 'cancellation' RETURNING id`, r.shop, key).Scan(&claimed)
-	switch e {
-	case nil:
-		a.Operation = "cancel"
-	case sql.ErrNoRows:
-		if !g.Inquiry {
-			return true
-		}
-		a.Operation = "cancel-inquiry"
-	default:
+	state := "new"
+	if e == sql.ErrNoRows {
+		// A prior worker may have submitted cancellation before losing the response.
+		state = "unknown"
+	} else if e != nil {
 		return false
 	}
+	a.Operation = payments.NextWork("cancel", state, g.Inquiry, false)
+	if a.Operation == "stop" {
+		return true
+	}
 	v, e := g.custom(r.Context(), a)
-	if e != nil || v.Outcome != "success" && v.Outcome != "failed" {
+	if e != nil || !payments.Final(v.Outcome) {
 		return false
 	}
 	_, e = r.DB.ExecContext(r.Context(), `UPDATE engine.payment_attempts SET details=jsonb_set(details,'{cancellation}',to_jsonb($3::text)) WHERE shop_id=shop_uuid($1) AND id=$2`, r.shop, key, v.Outcome)
@@ -476,8 +472,11 @@ func (r *request) refund(key string) bool {
 	a.OperationID = fmt.Sprintf("refund:%s", key)
 	a.Amount = amount
 	a.Return = nil
-	switch status {
-	case "new":
+	a.Operation = payments.NextWork("refund", status, g.Inquiry, false)
+	if a.Operation == "stop" {
+		return true
+	}
+	if a.Operation == "refund" {
 		result, e := r.DB.ExecContext(ctx, "UPDATE engine.refunds SET status='unknown' WHERE shop=$1 AND id=$2 AND status='new'", r.shop, key)
 		if e != nil {
 			return false
@@ -485,17 +484,9 @@ func (r *request) refund(key string) bool {
 		if n, _ := result.RowsAffected(); n != 1 {
 			return false
 		}
-		a.Operation = "refund"
-	case "unknown":
-		if !g.Inquiry {
-			return true
-		}
-		a.Operation = "refund-inquiry"
-	default:
-		return true
 	}
 	v, e := g.custom(ctx, a)
-	if e != nil || v.Outcome != "success" && v.Outcome != "failed" {
+	if e != nil || !payments.Final(v.Outcome) {
 		return false
 	}
 	_, e = r.DB.ExecContext(ctx, "UPDATE engine.refunds SET status=$3 WHERE shop=$1 AND id=$2 AND status='unknown'", r.shop, key, v.Outcome)

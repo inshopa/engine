@@ -86,6 +86,33 @@ func (q *Queries) MediaCreateUpload(ctx context.Context, arg MediaCreateUploadPa
 	return err
 }
 
+const MediaDeleteExpiredUploads = `-- name: MediaDeleteExpiredUploads :many
+DELETE FROM media_uploads WHERE id IN (SELECT id FROM media_uploads WHERE status<>'attached' AND expires_at<now() ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED) RETURNING media_object_id
+`
+
+func (q *Queries) MediaDeleteExpiredUploads(ctx context.Context) ([]sql.NullString, error) {
+	rows, err := q.db.QueryContext(ctx, MediaDeleteExpiredUploads)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []sql.NullString{}
+	for rows.Next() {
+		var media_object_id sql.NullString
+		if err := rows.Scan(&media_object_id); err != nil {
+			return nil, err
+		}
+		items = append(items, media_object_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const MediaDeleteImage = `-- name: MediaDeleteImage :one
 DELETE FROM product_images WHERE shop_id=$1 AND product_id::text=$2 AND id::text=$3 RETURNING media_object_id::text
 `
