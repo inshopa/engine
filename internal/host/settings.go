@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"time"
 
-	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/management"
 )
 
@@ -68,101 +68,68 @@ func (g Gateway) mode(name string) string {
 	}
 	return name
 }
-func (r *request) shipping() (any, error) {
-	ctx := r.Context()
-	if r.Method == "GET" {
-		v, ok, e := management.ShippingState(ctx, commercepg.New(r.DB), r.scope)
-		if !ok {
-			return object{"configured": false}, e
+func (r *request) lockShipping(_ *http.Request, fn func(management.ShippingStore) error) error {
+	return r.atomic(func() error {
+		if _, err := r.tx.ExecContext(r.Context(), "SELECT 1 FROM shops WHERE id=$1 FOR UPDATE", r.shop); err != nil {
+			return err
 		}
-		return v, e
+		return fn(r.Store)
+	})
+}
+func (r *request) toggleGateway(_ *http.Request, name string, enabled bool) error {
+	g, ok := r.config.Gateways[name]
+	if !ok {
+		return sql.ErrNoRows
 	}
-	var b management.ShippingChange
-	if r.read(&b) != nil {
-		return nil, invalid
+	return r.atomic(func() error {
+		return r.exec("UPDATE gateway_settings SET enabled=$3 WHERE shop_id=$1 AND provider=$2 AND current AND (NOT $3 OR fingerprint=$4)", r.scope, name, enabled, g.fingerprint())
+	})
+}
+func (r *request) createGateway(_ *http.Request, b management.GatewayInput) (management.CreatedGateway, error) {
+	ctx := r.Context()
+	g, ok := r.config.Gateways[b.Provider]
+	if !ok || b.TestMode != g.Sandbox || (!b.SellerResponsibilityConfirmed && !g.Sandbox) {
+		return management.CreatedGateway{}, problem(422, "INVALID_GATEWAY", "")
 	}
-	if !b.Valid(r.City) {
-		return nil, problem(422, "INVALID_SHIPPING", "")
+	id := uuid()
+	status := "connected"
+	if g.Sandbox {
+		status = "test_ready"
 	}
-	return b.Shipping, r.atomic(func() error {
+	err := r.atomic(func() error {
 		if _, e := r.tx.ExecContext(ctx, "SELECT 1 FROM shops WHERE id=$1 FOR UPDATE", r.shop); e != nil {
 			return e
 		}
-		return b.Apply(ctx, r.Store, r.scope, problem)
+		if _, e := r.tx.ExecContext(ctx, "UPDATE gateway_settings SET current=false,enabled=false WHERE shop_id=$1 AND provider=$2 AND current", r.scope, b.Provider); e != nil {
+			return e
+		}
+		return r.exec("INSERT INTO gateway_settings(shop_id,id,provider,fingerprint,mode) VALUES($1,$2,$3,$4,$5)", r.scope, id, b.Provider, g.fingerprint(), g.mode(b.Provider))
 	})
+	return management.CreatedGateway{GatewayVersion: management.GatewayVersion{ID: id, Provider: b.Provider, Status: status, Mode: g.mode(b.Provider)}}, err
 }
-func (r *request) gateways() (any, error) {
+func (r *request) listGateways(_ *http.Request) (management.GatewayList, error) {
 	ctx := r.Context()
-	switch r.Method {
-	case "PATCH":
-		var b struct {
-			Enabled *bool `json:"enabled"`
-		}
-		if r.read(&b) != nil {
-			return nil, invalid
-		}
-		if b.Enabled == nil {
-			return nil, problem(422, "INVALID_GATEWAY", "")
-		}
-		name := r.PathValue("provider")
-		g, ok := r.config.Gateways[name]
-		if !ok {
-			return nil, sql.ErrNoRows
-		}
-		return object{"provider": name, "enabled": *b.Enabled}, r.atomic(func() error {
-			return r.exec("UPDATE gateway_settings SET enabled=$3 WHERE shop_id=$1 AND provider=$2 AND current AND (NOT $3 OR fingerprint=$4)", r.scope, name, *b.Enabled, g.fingerprint())
-		})
-	case "POST":
-		// The operator provisions provider secrets. Bind the new version without accepting arbitrary endpoint or credential overrides.
-		var b struct {
-			Provider  string `json:"provider"`
-			Test      bool   `json:"test_mode"`
-			Confirmed bool   `json:"seller_responsibility_confirmed"`
-		}
-		if r.read(&b) != nil {
-			return nil, invalid
-		}
-		g, ok := r.config.Gateways[b.Provider]
-		if !ok || b.Test != g.Sandbox || (!b.Confirmed && !g.Sandbox) {
-			return nil, problem(422, "INVALID_GATEWAY", "")
-		}
-		id := uuid()
-		status := "connected"
-		if g.Sandbox {
-			status = "test_ready"
-		}
-		err := r.atomic(func() error {
-			if _, e := r.tx.ExecContext(ctx, "SELECT 1 FROM shops WHERE id=$1 FOR UPDATE", r.shop); e != nil {
-				return e
-			}
-			if _, e := r.tx.ExecContext(ctx, "UPDATE gateway_settings SET current=false,enabled=false WHERE shop_id=$1 AND provider=$2 AND current", r.scope, b.Provider); e != nil {
-				return e
-			}
-			return r.exec("INSERT INTO gateway_settings(shop_id,id,provider,fingerprint,mode) VALUES($1,$2,$3,$4,$5)", r.scope, id, b.Provider, g.fingerprint(), g.mode(b.Provider))
-		})
-		return object{"id": id, "provider": b.Provider, "credentials": "********", "status": status, "provider_mode": g.mode(b.Provider), "local_test_only": g.Sandbox}, err
-	}
 	rows, err := r.DB.QueryContext(ctx, "SELECT id,provider,enabled,created_at,current,mode FROM gateway_settings WHERE shop_id=$1 ORDER BY created_at DESC,id", r.scope)
 	if err != nil {
-		return nil, err
+		return management.GatewayList{}, err
 	}
 	defer rows.Close()
-	methods, versions := []object{}, []object{}
+	out := management.GatewayList{Capabilities: object{"local_gateway_testing": true, "self_service_connection": false}}
 	for rows.Next() {
 		var id, p, mode string
 		var enabled, current bool
 		var created time.Time
 		if err = rows.Scan(&id, &p, &enabled, &created, &current, &mode); err != nil {
-			return nil, err
+			return management.GatewayList{}, err
 		}
 		status := "connected"
 		if mode == "mock" || mode == "custom_sandbox" || mode != p && mode != "custom" {
 			status = "test_ready"
 		}
-		versions = append(versions, object{"id": id, "provider": p, "credentials": "********", "created_at": created, "status": status, "provider_mode": mode})
+		out.Versions = append(out.Versions, management.GatewayVersion{ID: id, Provider: p, Created: created, Status: status, Mode: mode})
 		if current {
-			methods = append(methods, object{"provider": p, "enabled": enabled, "version_id": id, "status": status})
+			out.Methods = append(out.Methods, management.Method{Provider: p, Enabled: enabled, Version: id, Status: status})
 		}
 	}
-	return object{"payment_methods": methods, "gateway_versions": versions, "capabilities": object{"local_gateway_testing": true, "self_service_connection": false}}, rows.Err()
+	return out, rows.Err()
 }

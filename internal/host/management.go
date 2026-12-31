@@ -74,16 +74,8 @@ func (s *Server) management(mux *http.ServeMux) {
 		}
 		return r, err
 	}
-	decode := func(w http.ResponseWriter, req *http.Request, v any) bool {
-		r, _ := actor(req)
-		if r.read(v) != nil {
-			fail(w, req, invalid)
-			return false
-		}
-		return true
-	}
 	catalogAPI := management.Catalog[*request, *request]{
-		HTTP: management.HTTP{Decode: decode, Fail: fail, JSON: send, Error: problem}, Read: commercepg.New(s.DB), ShopActor: actor, ProductOwner: product,
+		HTTP: management.SellerHTTP(management.HTTP{Fail: fail, JSON: send, Error: problem}), Read: commercepg.New(s.DB), ShopActor: actor, ProductOwner: product,
 		Owner: func(r *request) string { return r.scope }, NewID: uuid, Limit: func(r *request) int { return r.config.Limits.Products }, Images: s.images,
 		Authorized: func(r *request) core.Within[*request] {
 			return func(ctx context.Context, fn func(*request) error) error {
@@ -96,33 +88,25 @@ func (s *Server) management(mux *http.ServeMux) {
 			}
 		},
 	}
-	wrap := func(op func(*request) (any, error), status int) http.HandlerFunc {
-		return func(w http.ResponseWriter, req *http.Request) {
-			r, err := actor(req)
-			if req.PathValue("productId") != "" {
-				r, err = product(req)
-			}
-			if err == nil {
-				var v any
-				v, err = op(r)
-				if err == nil {
-					if status == 204 {
-						w.WriteHeader(204)
-					} else {
-						send(w, status, v)
-					}
-					return
-				}
-			}
-			fail(w, req, err)
-		}
+	catalogAPI.Register(api)
+	principal := func(req *http.Request) (*request, error) { return actor(req) }
+	panel := management.Panel[*request, *request, management.GatewayInput, reader]{
+		HTTP: catalogAPI.HTTP, Read: commercepg.New(s.DB), NewID: uuid,
+		Scope:       func(r *request, _ *http.Request) string { return r.scope },
+		Orders:      func(req *http.Request, _ bool) (*request, error) { return actor(req) },
+		OrderReader: func(*request) reader { return reader{commercepg.New(s.DB), s.DB} },
+		Delivery:    func(r *request) bool { return r.grant == nil || r.grant.Delivery },
+		Detail: func(_ *http.Request, _ reader, d orders.Details) map[string]any {
+			return management.OrderDetail(d, json.RawMessage("{}"), "پرداخت در حال بررسی است")
+		},
+		Within:  catalogAPI.Authorized,
+		Refunds: principal, Actor: func(r *request) string { return r.scope },
+		RefundTx: func(r *request, _ string) core.Within[*request] { return catalogAPI.Authorized(r) },
+		Shipping: principal, City: (*request).City, LockShipping: (*request).lockShipping,
+		Images:   management.ImageHost[*request]{Owner: product, Ready: func(r *request) bool { return r.storage != nil }, Lifetime: 15 * time.Minute, Token: (*request).uploadToken, Check: (*request).checkUpload, Lock: (*request).imageTx},
+		Gateways: management.GatewayHost[*request, management.GatewayInput]{Authorize: principal, List: (*request).listGateways, Create: (*request).createGateway, Toggle: (*request).toggleGateway},
 	}
-	catalogAPI.Register(api, management.Operations{
-		PatchImage: wrap((*request).patchImage, 204), PrepareImageUpload: wrap((*request).prepareImage, 201), AttachImage: wrap((*request).attachImage, 201), DeleteImage: wrap((*request).deleteImage, 200),
-		SellerOrders: wrap((*request).sellerOrders, 200), SellerOrder: wrap((*request).sellerOrder, 200), Fulfillment: wrap((*request).fulfill, 200),
-		OpsSellerRefunds: wrap((*request).refundRequests, 200), OpsUpdateRefund: wrap((*request).updateRefund, 200), GetShipping: wrap((*request).shipping, 200), UpdateShipping: wrap((*request).shipping, 200),
-		ListGateways: wrap((*request).gateways, 200), CreateGateway: wrap((*request).gateways, 201), TogglePaymentMethod: wrap((*request).gateways, 200),
-	})
+	panel.Register(api)
 	mux.HandleFunc("/v1/shops/{shopId}/", func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("X-Request-ID", uuid())
 		shop := req.PathValue("shopId")
@@ -231,51 +215,7 @@ func (x reader) Order(ctx context.Context, a orders.Scope, id string) (orders.De
 	}
 	return d, err
 }
-func (r *request) sellerOrders() (any, error) {
-	return management.ListOrders(r.Request, reader{commercepg.New(r.DB), r.DB}, orders.Scope{Shop: r.scope})
-}
-func (r *request) sellerOrder() (any, error) {
-	d, e := orders.Get(r.Context(), reader{commercepg.New(r.DB), r.DB}, orders.Scope{Shop: r.scope, Delivery: r.grant == nil || r.grant.Delivery}, r.PathValue("orderId"), time.Now)
-	if e != nil {
-		return nil, e
-	}
-	return management.OrderDetail(d, json.RawMessage("{}"), "پرداخت در حال بررسی است"), nil
-}
 func (r *request) CheckTracking(context.Context, string, string, string, bool) error { return nil }
-
-func (r *request) fulfill() (any, error) {
-	var b orders.Shipment
-	if r.read(&b) != nil {
-		return nil, invalid
-	}
-	err := management.Fulfill(r.Context(), r.within, r.scope, r.PathValue("orderId"), b, problem)
-	if err != nil {
-		return nil, err
-	}
-	return r.sellerOrder()
-}
-func (r *request) refundRequests() (any, error) {
-	n, o, e := management.Page(r.Request, problem)
-	if e != nil {
-		return nil, e
-	}
-	history, e := payments.OpenHistory(r.Context(), commercepg.New(r.DB), payments.RefundScope{Actor: r.scope, Shop: r.scope, Seller: true})
-	if e != nil {
-		return nil, e
-	}
-	items, e := history.List(r.Context(), n, o)
-	return object{"items": items, "next_offset": o + len(items)}, e
-}
-func (r *request) updateRefund() (any, error) {
-	var b payments.Update
-	if r.read(&b) != nil {
-		return nil, invalid
-	}
-	return management.Refund(r.Context(), r.within, commercepg.New(r.DB), r.scope, r.scope, r.PathValue("refundId"), r.Header.Get("Idempotency-Key"), b, uuid, problem)
-}
-func (r *request) within(ctx context.Context, fn func(*request) error) error {
-	return r.atomic(func() error { return fn(r) })
-}
 
 func problemMessage(status int) string {
 	switch status {

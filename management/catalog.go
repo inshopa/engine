@@ -9,6 +9,7 @@ import (
 	"inshopa.ir/engine/core"
 	"inshopa.ir/engine/core/catalog"
 	"inshopa.ir/engine/core/inventory"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,6 +38,23 @@ type HTTP struct {
 	JSON   func(http.ResponseWriter, int, any)
 	Error  func(int, string, string) error
 }
+
+// SellerHTTP applies the shared JSON contract. Binary uploads and buyer
+// requests have separate transports and limits.
+func SellerHTTP(h HTTP) HTTP {
+	h.Decode = func(w http.ResponseWriter, r *http.Request, v any) bool {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		d := json.NewDecoder(r.Body)
+		d.DisallowUnknownFields()
+		if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+			h.Fail(w, r, h.Error(400, "INVALID_BODY", "errors.invalid_body"))
+			return false
+		}
+		return true
+	}
+	return h
+}
+
 type Catalog[P any, T CatalogWriter] struct {
 	HTTP
 	Read         CatalogReader
@@ -48,24 +66,8 @@ type Catalog[P any, T CatalogWriter] struct {
 	Images       func(context.Context, string, string) ([]ProductImage, error)
 	NewID        func() string
 }
-type Operations struct {
-	PatchImage          http.HandlerFunc
-	PrepareImageUpload  http.HandlerFunc
-	AttachImage         http.HandlerFunc
-	DeleteImage         http.HandlerFunc
-	SellerOrders        http.HandlerFunc
-	SellerOrder         http.HandlerFunc
-	Fulfillment         http.HandlerFunc
-	OpsSellerRefunds    http.HandlerFunc
-	OpsUpdateRefund     http.HandlerFunc
-	GetShipping         http.HandlerFunc
-	UpdateShipping      http.HandlerFunc
-	ListGateways        http.HandlerFunc
-	CreateGateway       http.HandlerFunc
-	TogglePaymentMethod http.HandlerFunc
-}
 
-func (s Catalog[P, T]) Register(mux *http.ServeMux, ops Operations) {
+func (s Catalog[P, T]) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/shops/{shopId}/products", s.listProducts)
 	mux.HandleFunc("POST /v1/shops/{shopId}/products/bulk-create", s.bulkCreateProducts)
 	mux.HandleFunc("POST /v1/shops/{shopId}/products/bulk-edit", s.bulkEditCatalog)
@@ -80,23 +82,9 @@ func (s Catalog[P, T]) Register(mux *http.ServeMux, ops Operations) {
 	mux.HandleFunc("GET /v1/shops/{shopId}/products/{productId}/variants/{variantId}", s.getVariant)
 	mux.HandleFunc("PATCH /v1/shops/{shopId}/products/{productId}/variants/{variantId}", s.updateVariant)
 	mux.HandleFunc("DELETE /v1/shops/{shopId}/products/{productId}/variants/{variantId}", s.archiveVariant)
-	mux.HandleFunc("PATCH /v1/shops/{shopId}/products/{productId}/images/{imageId}", ops.PatchImage)
 	mux.HandleFunc("POST /v1/shops/{shopId}/products/{productId}/convert-to-simple", s.convertToSimple)
-	mux.HandleFunc("POST /v1/shops/{shopId}/products/{productId}/image-uploads", ops.PrepareImageUpload)
-	mux.HandleFunc("POST /v1/shops/{shopId}/products/{productId}/images", ops.AttachImage)
-	mux.HandleFunc("DELETE /v1/shops/{shopId}/products/{productId}/images/{imageId}", ops.DeleteImage)
 	mux.HandleFunc("GET /v1/shops/{shopId}/products/{productId}/stock-alerts", s.alerts)
 	mux.HandleFunc("PUT /v1/shops/{shopId}/products/{productId}/variants/{variantId}/stock-alert", s.alerts)
-	mux.HandleFunc("GET /v1/shops/{shopId}/orders", ops.SellerOrders)
-	mux.HandleFunc("GET /v1/shops/{shopId}/orders/{orderId}", ops.SellerOrder)
-	mux.HandleFunc("PATCH /v1/shops/{shopId}/orders/{orderId}/fulfillment", ops.Fulfillment)
-	mux.HandleFunc("GET /v1/shops/{shopId}/refund-requests", ops.OpsSellerRefunds)
-	mux.HandleFunc("PATCH /v1/shops/{shopId}/refund-requests/{refundId}", ops.OpsUpdateRefund)
-	mux.HandleFunc("GET /v1/shops/{shopId}/shipping", ops.GetShipping)
-	mux.HandleFunc("PATCH /v1/shops/{shopId}/shipping", ops.UpdateShipping)
-	mux.HandleFunc("GET /v1/shops/{shopId}/gateway-versions", ops.ListGateways)
-	mux.HandleFunc("POST /v1/shops/{shopId}/gateway-versions", ops.CreateGateway)
-	mux.HandleFunc("PATCH /v1/shops/{shopId}/payment-methods/{provider}", ops.TogglePaymentMethod)
 }
 
 type Product = catalog.Product

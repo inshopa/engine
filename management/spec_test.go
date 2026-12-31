@@ -2,6 +2,11 @@ package management
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+
+	"inshopa.ir/engine/core/orders"
 	"strings"
 	"testing"
 )
@@ -34,6 +39,10 @@ func TestContract(t *testing.T) {
 		}
 	}
 	check(doc)
+	mux := http.NewServeMux()
+	Catalog[any, CatalogWriter]{}.Register(mux)
+	Panel[any, SellerTx, GatewayInput, orders.Reader]{}.Register(mux)
+	parameter := regexp.MustCompile(`\{\w+\}`)
 	count := 0
 	for path, raw := range doc["paths"].(map[string]any) {
 		if !strings.HasPrefix(path, "/v1/shops/{shopId}/") {
@@ -45,6 +54,11 @@ func TestContract(t *testing.T) {
 			}
 			if op.(map[string]any)["operationId"] == nil {
 				t.Fatal(method, path)
+			}
+			verb := strings.ToUpper(method)
+			req := httptest.NewRequest(verb, parameter.ReplaceAllString(path, "sample"), nil)
+			if _, pattern := mux.Handler(req); pattern != verb+" "+path {
+				t.Errorf("%s %s matched %q", verb, path, pattern)
 			}
 			count++
 		}

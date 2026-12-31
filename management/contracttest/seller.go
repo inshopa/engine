@@ -6,15 +6,24 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
+	"inshopa.ir/engine/management"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
 
 type obj = map[string]any
 
-func Seller(t *testing.T, h http.Handler, shop string, auth map[string]string, storage bool) {
+type GatewaySetup int
+
+const (
+	Preconfigured GatewaySetup = iota
+	SellerCredentials
+)
+
+func Seller(t *testing.T, h http.Handler, shop string, auth map[string]string, setup GatewaySetup, storage bool) {
 	t.Helper()
 	root := "/v1/shops/" + shop
 	invoke := func(method, path string, body any, headers map[string]string) (int, obj) {
@@ -33,6 +42,9 @@ func Seller(t *testing.T, h http.Handler, shop string, auth map[string]string, s
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		var out obj
+		if w.Code == 204 && w.Body.Len() != 0 {
+			t.Fatal("unexpected body on 204")
+		}
 		json.Unmarshal(w.Body.Bytes(), &out)
 		return w.Code, out
 	}
@@ -44,12 +56,30 @@ func Seller(t *testing.T, h http.Handler, shop string, auth map[string]string, s
 		}
 		return out
 	}
-	for _, route := range []string{"GET /products", "POST /products/bulk-create", "POST /products/bulk-edit", "POST /products", "GET /products/:id", "PATCH /products/:id", "DELETE /products/:id", "GET /products/:id/options", "PATCH /products/:id/options", "GET /products/:id/variants", "POST /products/:id/variants", "GET /products/:id/variants/:id", "PATCH /products/:id/variants/:id", "DELETE /products/:id/variants/:id", "PATCH /products/:id/images/:id", "POST /products/:id/convert-to-simple", "POST /products/:id/image-uploads", "POST /products/:id/images", "DELETE /products/:id/images/:id", "GET /products/:id/stock-alerts", "PUT /products/:id/variants/:id/stock-alert", "GET /orders", "GET /orders/:id", "PATCH /orders/:id/fulfillment", "GET /refund-requests", "PATCH /refund-requests/:id", "GET /shipping", "PATCH /shipping", "GET /gateway-versions", "POST /gateway-versions", "PATCH /payment-methods/saman"} {
-		method, path, _ := strings.Cut(route, " ")
-		path = root + strings.ReplaceAll(path, ":id", "55555555-5555-4555-8555-555555555555")
-		if n, _ := invoke(method, path, nil, nil); n != 401 && n != 403 {
-			t.Fatalf("unprotected or missing %s: %d", route, n)
+	var spec struct {
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal([]byte(management.OpenAPI), &spec); err != nil {
+		t.Fatal(err)
+	}
+	parameter := regexp.MustCompile(`\{\w+\}`)
+	count := 0
+	for template, verbs := range spec.Paths {
+		path := strings.Replace(template, "{shopId}", shop, 1)
+		path = strings.Replace(path, "{provider}", "saman", 1)
+		path = parameter.ReplaceAllString(path, "55555555-5555-4555-8555-555555555555")
+		for verb := range verbs {
+			if verb == "parameters" {
+				continue
+			}
+			count++
+			if n, _ := invoke(strings.ToUpper(verb), path, nil, nil); n != 401 && n != 403 {
+				t.Fatalf("unprotected or missing %s %s: %d", verb, path, n)
+			}
 		}
+	}
+	if count != 31 {
+		t.Fatal("unexpected operation count", count)
 	}
 	run("GET", "/products?status=wrong", nil, 422)
 	run("POST", "/products/bulk-create", obj{"products": []obj{{"title": "Second", "price_irr": 12000, "stock_available": 2}}}, 201)
@@ -75,8 +105,38 @@ func Seller(t *testing.T, h http.Handler, shop string, auth map[string]string, s
 			t.Fatal("orders must be an array")
 		}
 	}
-	run("GET", "/refund-requests", nil, 200)
-	run("GET", "/gateway-versions", nil, 200)
+	refunds := run("GET", "/refund-requests", nil, 200)
+	if _, ok := refunds["items"].([]any); !ok || refunds["next_offset"] != float64(0) {
+		t.Fatal("invalid refund page", refunds)
+	}
+	run("GET", "/refund-requests?limit=101", nil, 400)
+	run("PATCH", "/payment-methods/saman", obj{}, 422)
+	run("PATCH", "/shipping", obj{}, 422)
+	run("PATCH", "/orders/55555555-5555-4555-8555-555555555555/fulfillment", obj{}, 400)
+	run("PATCH", p+"/images/55555555-5555-4555-8555-555555555555", obj{}, 422)
+	body := obj{"provider": "saman", "test_mode": true, "merchant_code": "local-test-terminal"}
+	if setup == Preconfigured {
+		run("POST", "/gateway-versions", body, 400)
+		delete(body, "merchant_code")
+	}
+	created := run("POST", "/gateway-versions", body, 201)
+	if created["credentials"] != "********" || created["provider"] != "saman" {
+		t.Fatal("gateway not masked")
+	}
+	versions := run("GET", "/gateway-versions", nil, 200)["gateway_versions"].([]any)
+	if len(versions) == 0 {
+		t.Fatal("missing gateway")
+	}
+	for _, row := range versions {
+		if row.(obj)["credentials"] != "********" {
+			t.Fatal("credential leak")
+		}
+	}
+	toggle := run("PATCH", "/payment-methods/saman", obj{"enabled": false}, 200)
+	if toggle["enabled"] != false || toggle["provider"] != "saman" {
+		t.Fatal("wrong toggle")
+	}
+
 	state := run("GET", "/shipping", nil, 200)
 	in := obj{"expected": state, "origin_province": "tehran", "origin_city": "tehran", "coverage": "iran", "local_fee_irr": 10000, "other_fee_irr": 20000}
 	run("PATCH", "/shipping", in, 200)

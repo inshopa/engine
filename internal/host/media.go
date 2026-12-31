@@ -28,32 +28,21 @@ func (r *request) lockProduct() error {
 	var id string
 	return r.tx.QueryRowContext(r.Context(), "SELECT id FROM products WHERE shop_id=$1 AND id=$2 FOR UPDATE", r.scope, r.PathValue("productId")).Scan(&id)
 }
-func (r *request) prepareImage() (any, error) {
-	if r.storage == nil {
-		return nil, problem(503, "MEDIA_PROVIDER_REQUIRED", "")
-	}
-	uid, token, expires := uuid(), id(), time.Now().UTC().Add(15*time.Minute)
-	product := r.PathValue("productId")
-	err := r.atomic(func() error {
-		if e := r.lockProduct(); e != nil {
-			return e
+func (r *request) imageTx(_ *http.Request, fn func(management.ImageTx) error) error {
+	return r.atomic(func() error {
+		if err := r.lockProduct(); err != nil {
+			return err
 		}
-		if g := r.grant; g != nil {
-			token = r.dashboardKey("upload/" + uid)
-			if e := r.exec("INSERT INTO dashboard_uploads VALUES($1,$2,$3,$4)", uid, g.ID, g.Actor, expires); e != nil {
-				return e
-			}
-		}
-		err := media.Prepare(r.Context(), r.Store, media.Product{Shop: r.scope, ID: product, MaxImages: r.config.Limits.Images}, media.Ticket{ID: uid, TokenHash: digest(token), Expires: expires}, nil)
-		if err == media.Limit {
-			return problem(409, "IMAGE_LIMIT_REACHED", "")
-		}
-		return err
+		return fn(management.ImageTx{Store: r.Store, MaxImages: r.config.Limits.Images})
 	})
-	if r.grant != nil {
-		token = ""
+}
+func (r *request) uploadToken(uid string, expires time.Time) (management.UploadToken, error) {
+	if g := r.grant; g != nil {
+		err := r.exec("INSERT INTO dashboard_uploads VALUES($1,$2,$3,$4)", uid, g.ID, g.Actor, expires)
+		return management.UploadToken{Hash: digest(r.dashboardKey("upload/" + uid))}, err
 	}
-	return object{"upload_id": uid, "upload_url": "/v1/media/uploads/" + uid, "method": "PUT", "headers": object{"X-Upload-Token": token}, "expires_at": expires, "maximum_input_bytes": dashboard.MaxImageBytes, "local_object_store_mock": false}, err
+	token := id()
+	return management.UploadToken{Hash: digest(token), Public: token}, nil
 }
 func (s *Server) uploadImage(w http.ResponseWriter, req *http.Request) {
 	if s.storage == nil {
@@ -122,57 +111,6 @@ func (s *Server) uploadImage(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	send(w, 200, object{"upload_id": uid, "status": "uploaded", "width": width, "height": height, "size_bytes": len(data)})
-}
-func (r *request) attachImage() (any, error) {
-	var b struct {
-		Upload string `json:"upload_id"`
-	}
-	if r.read(&b) != nil || b.Upload == "" {
-		return nil, invalid
-	}
-	product := r.PathValue("productId")
-	if e := r.checkUpload(b.Upload); e != nil {
-		return nil, e
-	}
-	var out management.ProductImage
-	e := r.atomic(func() error {
-		if err := r.lockProduct(); err != nil {
-			return err
-		}
-		v, err := media.Attach(r.Context(), r.Store, media.Product{Shop: r.scope, ID: product, MaxImages: r.config.Limits.Images}, b.Upload, time.Now, uuid)
-		switch err {
-		case media.Missing:
-			return sql.ErrNoRows
-		case media.Expired:
-			return conflict
-		case media.Limit:
-			return problem(409, "IMAGE_LIMIT_REACHED", "")
-		}
-		out = management.ProductImage{ID: v.ID, URL: "/v1/media/" + v.ID, Position: v.Position, Width: v.Width, Height: v.Height, SizeBytes: v.SizeBytes}
-		return err
-	})
-	return out, e
-}
-func (r *request) patchImage() (any, error) {
-	var in management.ImagePatch
-	if r.read(&in) != nil {
-		return nil, invalid
-	}
-	return nil, r.atomic(func() error {
-		if e := r.lockProduct(); e != nil {
-			return e
-		}
-		return in.Apply(r.Context(), r.Store, r.scope, r.PathValue("productId"), r.PathValue("imageId"), problem)
-	})
-}
-
-func (r *request) deleteImage() (any, error) {
-	return object{"deleted": true}, r.atomic(func() error {
-		if e := r.lockProduct(); e != nil {
-			return e
-		}
-		return media.Delete(r.Context(), r.Store, media.Product{Shop: r.scope, ID: r.PathValue("productId")}, r.PathValue("imageId"), nil)
-	})
 }
 
 // Delete only unreferenced blobs. Retry on the next pass if object storage is down.

@@ -121,7 +121,7 @@ func TestDashboardDelegation(t *testing.T) {
 		}
 		h.ServeHTTP(w, r)
 	})
-	contracttest.Seller(t, proxy, shop, map[string]string{"X-Session-Token": "test"}, s.storage != nil)
+	contracttest.Seller(t, proxy, shop, map[string]string{"X-Session-Token": "test"}, contracttest.Preconfigured, s.storage != nil)
 	tok = grant("GET", "/orders", nil, "actor", "")
 	if e = DashboardCLI(t.Context(), db, []string{"revoke", "--shop", shop}); e != nil {
 		t.Fatal(e)
