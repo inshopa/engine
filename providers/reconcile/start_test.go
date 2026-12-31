@@ -20,7 +20,7 @@ func TestStartOutcome(t *testing.T) {
 		err  error
 		want payments.StartState
 	}{
-		{bankipg.ErrRejected, payments.Rejected}, {digipay.ErrRejected, payments.Rejected},
+		{bankipg.ErrNotStarted, payments.NotStarted}, {errors.Join(torobpay.ErrNotStarted, torobpay.ErrRejected), payments.NotStarted}, {bankipg.ErrRejected, payments.Rejected}, {digipay.ErrRejected, payments.Rejected},
 		{snapppay.ErrRejected, payments.Rejected}, {torobpay.ErrRejected, payments.Rejected},
 		{snapppay.ErrNotStarted, payments.NotStarted}, {torobpay.ErrNotStarted, payments.NotStarted},
 		{digipay.ErrLogin, payments.NotStarted}, {zarinpal.ErrInput, payments.NotStarted}, {zibal.ErrInput, payments.NotStarted},
@@ -30,5 +30,16 @@ func TestStartOutcome(t *testing.T) {
 		if out.State != tc.want || (tc.want == payments.Unknown) != errors.Is(err, tc.err) {
 			t.Fatalf("%v => %+v %v", tc.err, out, err)
 		}
+	}
+}
+
+func TestRedirect(t *testing.T) {
+	for _, mode := range []string{"zibal", "zibal_sandbox", "zarinpal", "payping", "parsian", "sadad", "irankish", "behpardakht", "pasargad", "snapppay", "torobpay", "digipay"} {
+		if dest, form := Redirect(mode, "", "https://wrong.example/test", bankipg.DorsaCredential{}); dest != "" || form != nil {
+			t.Fatal(mode, dest)
+		}
+	}
+	if dest, form := Redirect("behpardakht", "abc123", "", bankipg.DorsaCredential{}); dest != bankipg.MellatStartURL || form["RefId"] != "abc123" {
+		t.Fatal(dest, form)
 	}
 }

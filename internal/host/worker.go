@@ -157,11 +157,27 @@ func (r *request) load(key string) (operation, string, error) {
 			return a, status, conflict
 		}
 	}
-	var d struct{ Return url.Values }
+	var d struct {
+		Return     url.Values
+		Candidates map[string]url.Values
+	}
 	if json.Unmarshal(raw, &a.Quote) != nil || json.Unmarshal(details, &d) != nil {
 		return a, status, invalid
 	}
 	a.Return = d.Return
+	if g.Endpoint == "" && (a.Provider == "digipay" || a.Provider == "behpardakht") {
+		for _, candidate := range d.Candidates {
+			if a.Provider == "behpardakht" {
+				if _, ok := reconcile.MellatReceipt(candidate, a.BankOrder, a.Reference, a.MellatReceipt); !ok {
+					continue
+				}
+			}
+			a.Candidates = append(a.Candidates, candidate)
+		}
+		if len(a.Candidates) > 0 {
+			a.Return = a.Candidates[0]
+		}
+	}
 	return a, status, nil
 }
 func (a operation) work(status string, g Gateway) payments.PaymentWork {
@@ -169,7 +185,7 @@ func (a operation) work(status string, g Gateway) payments.PaymentWork {
 	if g.Endpoint == "" {
 		canInquire = payments.CanPoll(a.Provider, a.Reference != "", a.MellatReceipt > 0)
 	}
-	return payments.PaymentWork{Status: status, HasCallback: len(a.Return) > 0, BoundReference: a.Reference != "", CanInquire: canInquire}
+	return payments.PaymentWork{Status: status, VerifyWithoutReference: a.Provider == "digipay" && g.Endpoint == "", HasCallback: len(a.Return) > 0, BoundReference: a.Reference != "", CanInquire: canInquire}
 }
 func (r *request) pay(key string) bool {
 	ctx := r.Context()
@@ -210,7 +226,7 @@ func (a operation) paymentKey() commercepg.PaymentKey {
 func (r *request) persistStart(a operation, v payments.StartResult) error {
 	return r.atomic(func() error {
 		changed, err := commercepg.SaveStart(r.Context(), r.tx, a.paymentKey(), v, false)
-		if err != nil || !changed || v.State != payments.Started {
+		if err != nil || !changed || v.State != payments.Started || r.config.Gateways[a.Provider].Endpoint == "" {
 			return err
 		}
 		info, err := json.Marshal(object{"url": v.URL, "form": v.Form})
@@ -227,12 +243,22 @@ func (r *request) executePayment(key, status string, g Gateway, a operation) boo
 	a.OperationID = key
 	a.InquiryOnly = status == "failed"
 	if a.Provider == "behpardakht" && g.Endpoint == "" && a.Operation != "start" && a.MellatReceipt == 0 {
-		receipt, valid := reconcile.MellatReceipt(a.Return, a.BankOrder, a.Reference, 0)
-		if !valid {
-			return false
+		var receipt int64
+		for _, candidate := range a.Candidates {
+			value, valid := reconcile.MellatReceipt(candidate, a.BankOrder, a.Reference, 0)
+			if !valid {
+				continue
+			}
+			ok, err := (bankipg.Client{Transport: r.paymentTransport}).MellatVerify(ctx, g.Mellat, a.BankOrder, value)
+			if err != nil {
+				return false
+			}
+			if ok {
+				receipt = value
+				break
+			}
 		}
-		ok, err := (bankipg.Client{Transport: r.paymentTransport}).MellatVerify(ctx, g.Mellat, a.BankOrder, receipt)
-		if err != nil || !ok {
+		if receipt == 0 {
 			return false
 		}
 		// Commit independently before Settle. A lost settlement reply must
@@ -318,7 +344,11 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	if a.Provider == "behpardakht" && r.config.Gateways[a.Provider].Endpoint == "" {
-		if _, valid := reconcile.MellatReceipt(req.Form, a.BankOrder, a.Reference, a.MellatReceipt); !valid {
+		token := a.Reference
+		if status == "unknown" && token == "" {
+			token = req.Form.Get("RefId")
+		}
+		if _, valid := reconcile.MellatReceipt(req.Form, a.BankOrder, token, a.MellatReceipt); !valid || !bankipg.ValidMellatToken(token) {
 			respond(w, nil, invalid)
 			return
 		}
@@ -338,16 +368,49 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 			respond(w, nil, e)
 			return
 		}
-	} else if status != "pending" && !late {
+	} else if status != "pending" && !late && !(status == "unknown" && r.config.Gateways[a.Provider].Endpoint == "" && (a.Provider == "digipay" || a.Provider == "behpardakht" || a.Provider == "snapppay")) {
 		respond(w, nil, conflict)
 		return
 	}
-	data, _ := json.Marshal(req.Form)
+	fields := req.Form
+	if r.config.Gateways[a.Provider].Endpoint == "" {
+		var names []string
+		switch a.Provider {
+		case "digipay":
+			names = []string{"result", "providerId", "amount", "type", "trackingCode"}
+		case "behpardakht":
+			names = []string{"RefId", "ResCode", "SaleOrderId", "SaleReferenceId"}
+		case "snapppay":
+			names = []string{"transactionId", "amount", "state"}
+		}
+		if names != nil {
+			fields = url.Values{}
+			for _, name := range names {
+				fields[name] = req.Form[name]
+			}
+		}
+	}
+	data, _ := json.Marshal(fields)
 	e = r.atomic(func() error {
 		if late {
 			return r.wakePayment(key)
 		}
-		if e := r.exec(`UPDATE engine.payment_attempts SET details=jsonb_set(details,'{return}',$3::jsonb) WHERE shop_id=shop_uuid($1) AND id=$2 AND status='pending'`, shop, key, string(data)); e != nil {
+		// Candidates are untrusted until the provider confirms them. A second
+		// callback cannot replace an earlier tracking code or receipt.
+		candidate := ""
+		if r.config.Gateways[a.Provider].Endpoint == "" {
+			switch a.Provider {
+			case "digipay":
+				candidate = req.Form.Get("trackingCode")
+			case "behpardakht":
+				candidate = req.Form.Get("RefId") + ":" + req.Form.Get("SaleReferenceId")
+			}
+		}
+		if e := r.exec(`UPDATE engine.payment_attempts SET details=CASE
+          WHEN $4::text<>'' THEN jsonb_set(details,'{candidates}',jsonb_build_object($4::text,$3::jsonb)||coalesce(details->'candidates','{}'::jsonb))
+          WHEN provider='snapppay' AND details#>>'{return,state,0}'='OK' THEN details
+          ELSE jsonb_set(details,'{return}',$3::jsonb) END
+          WHERE shop_id=shop_uuid($1) AND id=$2 AND status IN ('pending','unknown')`, shop, key, string(data), candidate); e != nil {
 			return e
 		}
 		return r.wakePayment(key)

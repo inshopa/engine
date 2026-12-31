@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"inshopa.ir/engine/providers/reconcile"
 	"net/http"
 	"net/url"
 	"sort"
@@ -212,12 +213,13 @@ func locations(w http.ResponseWriter, req *http.Request) {
 func (r *request) paymentInfo(w http.ResponseWriter, order, attempt string) {
 	r.process("payment", attempt)
 	var raw []byte
-	var status string
-	err := r.DB.QueryRowContext(r.Context(), `SELECT a.status,jsonb_strip_nulls(jsonb_build_object('order_id',o.id,'attempt_id',a.id,'provider',a.provider,'provider_mode',a.provider_mode,'payment_status',a.status,'expires_at',o.expires_at,
+	var status, ref, target string
+	var payable bool
+	err := r.DB.QueryRowContext(r.Context(), `SELECT a.status,coalesce(a.provider_reference,''),coalesce(a.redirect_url,''),o.status='pending' AND a.status='pending' AND o.expires_at>now(),jsonb_strip_nulls(jsonb_build_object('order_id',o.id,'attempt_id',a.id,'provider',a.provider,'provider_mode',a.provider_mode,'payment_status',a.status,'expires_at',o.expires_at,
  'payment_url',CASE WHEN o.status='pending' AND a.status='pending' AND o.expires_at>now() THEN a.details->'url' END,
  'payment_form',CASE WHEN o.status='pending' AND a.status='pending' AND o.expires_at>now() THEN a.details->'form' END))
  FROM payment_attempts a JOIN orders o ON (o.shop_id,o.id)=(a.shop_id,a.order_id)
- WHERE a.shop_id=$1 AND a.id=$2 AND a.order_id=$3 AND o.buyer_user_id=$4`, r.scope, attempt, order, r.commerceBuyer).Scan(&status, &raw)
+ WHERE a.shop_id=$1 AND a.id=$2 AND a.order_id=$3 AND o.buyer_user_id=$4`, r.scope, attempt, order, r.commerceBuyer).Scan(&status, &ref, &target, &payable, &raw)
 	if err != nil {
 		fail(w, r.Request, err)
 		return
@@ -226,6 +228,24 @@ func (r *request) paymentInfo(w http.ResponseWriter, order, attempt string) {
 	if e := json.Unmarshal(raw, &out); e != nil {
 		fail(w, r.Request, e)
 		return
+	}
+	mode, _ := out["provider_mode"].(string)
+	if payable && mode != "custom" && mode != "custom_sandbox" {
+		delete(out, "payment_url")
+		delete(out, "payment_form")
+		if mode == "pasargad" {
+			if _, _, err := r.load(attempt); err != nil {
+				fail(w, r.Request, err)
+				return
+			}
+		}
+		dest, form := reconcile.Redirect(mode, ref, target, r.config.Gateways["pasargad"].Dorsa)
+		if dest != "" {
+			out["payment_url"] = dest
+		}
+		if form != nil {
+			out["payment_form"] = form
+		}
 	}
 	out["message"] = "پرداخت در حال بررسی است."
 	out["mock"] = out["provider_mode"] == "mock"

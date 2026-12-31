@@ -57,10 +57,10 @@ func (a Start) domestic() string {
 }
 func startResult(ref, target string, err error) (p.StartResult, error) {
 	switch {
+	case errors.Is(err, bankipg.ErrNotStarted), errors.Is(err, zarinpal.ErrInput), errors.Is(err, zibal.ErrInput), errors.Is(err, digipay.ErrLogin), errors.Is(err, snapppay.ErrNotStarted), errors.Is(err, torobpay.ErrNotStarted):
+		return p.StartResult{State: p.NotStarted}, nil
 	case errors.Is(err, bankipg.ErrRejected), errors.Is(err, digipay.ErrRejected), errors.Is(err, snapppay.ErrRejected), errors.Is(err, torobpay.ErrRejected):
 		return p.StartResult{State: p.Rejected}, nil
-	case errors.Is(err, zarinpal.ErrInput), errors.Is(err, zibal.ErrInput), errors.Is(err, digipay.ErrLogin), errors.Is(err, snapppay.ErrNotStarted), errors.Is(err, torobpay.ErrNotStarted):
-		return p.StartResult{State: p.NotStarted}, nil
 	case err != nil || ref == "":
 		return p.StartResult{}, err
 	}
@@ -82,8 +82,7 @@ func (a Start) Zibal(ctx context.Context, c ZibalStarter, merchant string) (p.St
 	if x.State != zibal.StatePending || x.TrackID <= 0 {
 		return p.StartResult{}, nil
 	}
-	target, err := zibal.PaymentURL(x.TrackID)
-	return startResult(strconv.FormatInt(x.TrackID, 10), target, err)
+	return startResult(strconv.FormatInt(x.TrackID, 10), "", nil)
 }
 
 type ZarinpalStarter interface {
@@ -97,11 +96,10 @@ func (a Start) Zarinpal(ctx context.Context, c ZarinpalStarter, merchant string,
 	}
 	switch v.Code {
 	case 100:
-		target, err := zarinpal.NewWithTransport(sandbox, nil).RedirectURL(v.Authority)
-		if err != nil { // Invalid evidence after dispatch cannot prove non-execution.
-			return p.StartResult{}, err
+		if !zarinpal.New(sandbox).ValidAuthority(v.Authority) {
+			return p.StartResult{}, zarinpal.ErrResponse
 		}
-		return startResult(v.Authority, target, nil)
+		return startResult(v.Authority, "", nil)
 	case -9, -10, -11, -12, -13, -14, -15, -16, -17, -18, -19, -40, -41:
 		return p.StartResult{State: p.Rejected}, nil
 	}
@@ -117,10 +115,10 @@ func (a Start) Payping(ctx context.Context, c *payping.Client, token string) (p.
 	case 400, 401, 403, 422:
 		return p.StartResult{State: p.Rejected}, nil
 	}
-	return startResult(ref, payping.StartURL(ref), err)
+	return startResult(ref, "", err)
 }
 
-func (a Start) Snapp(ctx context.Context, c snapppay.Client, base string, cred snapppay.Credentials, lines []Line, checkEligibility bool) (p.StartResult, error) {
+func (a Start) Snapp(ctx context.Context, c snapppay.Client, base string, cred snapppay.Credentials, lines []Line) (p.StartResult, error) {
 	if !a.valid(lines) {
 		return p.StartResult{State: p.NotStarted}, nil
 	}
@@ -131,15 +129,6 @@ func (a Start) Snapp(ctx context.Context, c snapppay.Client, base string, cred s
 	s, err := c.Login(ctx, base, cred)
 	if err != nil {
 		return p.StartResult{State: p.NotStarted}, nil
-	}
-	if checkEligibility {
-		offer, err := s.Eligible(ctx, a.Amount)
-		if err != nil {
-			return p.StartResult{State: p.NotStarted}, nil
-		}
-		if !offer.Eligible {
-			return p.StartResult{State: p.Rejected}, nil
-		}
 	}
 	return startResult(s.Start(ctx, snapppay.Purchase{Amount: a.Amount, Mobile: a.mobile(), ReturnURL: a.Callback, TransactionID: snapppay.TransactionID(a.Attempt), Methods: []string{"INSTALLMENT"}, Carts: []snapppay.Cart{cart}}))
 }
@@ -197,20 +186,49 @@ func (a Start) Bank(ctx context.Context, c bankipg.Client, provider string, g Ba
 	default:
 		return p.StartResult{State: p.NotStarted}, nil
 	}
-	out, err := startResult(ref, "", err)
-	if out.State == p.Started {
-		switch provider {
-		case "pasargad":
-			out.URL = g.Dorsa.RedirectURL(ref)
-		case "irankish":
-			out.URL = bankipg.IranKishStartURL
-			out.Form = map[string]string{"tokenIdentity": ref}
-		case "behpardakht":
-			out.URL = bankipg.MellatStartURL
-			out.Form = map[string]string{"RefId": ref}
-		default:
-			out.URL = bankipg.RedirectURL(provider, ref)
+	return startResult(ref, "", err)
+}
+
+// Redirect reconstructs a destination from persisted evidence, never callback fields.
+func Redirect(mode, ref, target string, dorsa bankipg.DorsaCredential) (string, map[string]string) {
+	switch mode {
+	case "digipay":
+		if digipay.ValidRedirect(target) {
+			return target, nil
+		}
+	case "torobpay":
+		if torobpay.ValidRedirect(target) {
+			return target, nil
+		}
+	case "snapppay", "snapppay_stage":
+		if snapppay.ValidRedirect(target) {
+			return target, nil
+		}
+	case "behpardakht":
+		if bankipg.ValidMellatToken(ref) {
+			return bankipg.MellatStartURL, map[string]string{"RefId": ref}
+		}
+	case "irankish":
+		if bankipg.ValidIranKishToken(ref) {
+			return bankipg.IranKishStartURL, map[string]string{"tokenIdentity": ref}
+		}
+	case "pasargad":
+		return dorsa.RedirectURL(ref), nil
+	case "parsian", "sadad":
+		return bankipg.RedirectURL(mode, ref), nil
+	case "payping":
+		if payping.ValidCode(ref) {
+			return payping.StartURL(ref), nil
+		}
+	case "zarinpal", "zarinpal_sandbox":
+		if dest, err := zarinpal.New(mode == "zarinpal_sandbox").RedirectURL(ref); err == nil {
+			return dest, nil
+		}
+	case "zibal", "zibal_sandbox":
+		if n, err := strconv.ParseInt(ref, 10, 64); err == nil && strconv.FormatInt(n, 10) == ref {
+			dest, _ := zibal.PaymentURL(n)
+			return dest, nil
 		}
 	}
-	return out, err
+	return "", nil
 }

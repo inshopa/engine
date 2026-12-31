@@ -89,11 +89,14 @@ func (c Client) dorsaLogin(ctx context.Context, merchant DorsaCredential, callba
 	s.token = auth.Token
 	return s, nil
 }
+
+var ErrNotStarted = errors.New("bank purchase not sent")
+
 func (c Client) DorsaRequest(ctx context.Context, merchant DorsaCredential, p Payment, phone string) (string, error) {
 	s, err := c.dorsaLogin(ctx, merchant, p.Callback)
 	// The purchase endpoint has not been called when authentication fails.
 	if err != nil {
-		return "", ErrRejected
+		return "", ErrNotStarted
 	}
 	input := map[string]any{
 		"amount": p.Amount, "invoice": strconv.FormatInt(p.OrderID, 10),

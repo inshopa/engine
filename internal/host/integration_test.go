@@ -77,7 +77,7 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 			return
 		}
 		if op.Operation == "refund" || op.Operation == "refund-inquiry" {
-			if op.OperationID != "refund:refund1" || op.Amount != 11000 {
+			if (op.OperationID != "refund:refund1" && op.OperationID != "refund:refund-race") || op.Amount != 11000 {
 				t.Error("wrong refund identity")
 			}
 			if op.Operation == "refund" {
@@ -617,7 +617,28 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 	if code, _ := call("refund", "", object{"charge": charge, "amount": 11100, "key": "overrun"}); code != 409 {
 		t.Fatal("manual refund not counted")
 	}
-	ok("refund", "", object{"charge": charge, "amount": 11000, "key": "refund1"})
+	type reservation struct {
+		key  string
+		code int
+	}
+	startRefund := make(chan struct{})
+	reservations := make(chan reservation, 2)
+	for _, id := range []string{"refund1", "refund-race"} {
+		go func() {
+			<-startRefund
+			status, _ := call("refund", "", object{"charge": charge, "amount": 11000, "key": id})
+			reservations <- reservation{id, status}
+		}()
+	}
+	close(startRefund)
+	first, second := <-reservations, <-reservations
+	if first.code != 200 {
+		first, second = second, first
+	}
+	if first.code != 200 || second.code != 409 {
+		t.Fatal("concurrent reservations", first, second)
+	}
+	refundKey := first.key
 	checkRefund := func(want int64) {
 		t.Helper()
 		report, err := commercepg.New(db).Overview(ctx, shop)
@@ -633,15 +654,15 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 	if code, _ := call("refund", "", object{"charge": charge, "amount": 1, "key": "reserved"}); code != 409 {
 		t.Fatal("reservation ignored")
 	}
-	run("refund", "refund1")
+	run("refund", refundKey)
 	checkRefund(0)
-	run("refund", "refund1")
-	run("refund", "refund1")
+	run("refund", refundKey)
+	run("refund", refundKey)
 	if refunds.Load() != 1 || refundChecks.Load() != 1 {
 		t.Fatal("refund replay", refunds.Load(), refundChecks.Load())
 	}
 	checkRefund(1)
-	if v := ok("refund-status", "", object{"key": "refund1"}); v["status"] != "success" {
+	if v := ok("refund-status", "", object{"key": refundKey}); v["status"] != "success" {
 		t.Fatal("refund", v)
 	}
 	if code, _ := call("refund", "", object{"charge": charge, "amount": 1, "key": "refund2"}); code != 409 {

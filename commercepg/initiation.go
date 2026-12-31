@@ -104,6 +104,11 @@ func SaveStart(ctx context.Context, tx *sql.Tx, k PaymentKey, v payments.StartRe
 	if existing.Valid && (existing.String != v.Reference || a.RedirectUrl != target) {
 		return false, ErrStartConflict
 	}
+	if a.Status == "verified" && a.Provider == "digipay" && !existing.Valid {
+		// A verified callback can win the race with ticket issuance.
+		err = one(q.SaveStartReference(ctx, dbquery.SaveStartReferenceParams{ShopID: k.ShopID, AttemptID: k.AttemptID, PreviousStatus: a.Status, NextStatus: a.Status, Reference: a.ProviderReference, Ticket: ticket, Target: target}))
+		return err == nil, err
+	}
 	if a.Status == "verified" || a.Status == "failed" {
 		return false, nil
 	}

@@ -71,7 +71,8 @@ func (g Gateway) valid(name string) bool {
 }
 
 type operation struct {
-	Scope, GatewayID                                                            string `json:"-"`
+	Candidates                                                                  []url.Values `json:"-"`
+	Scope, GatewayID                                                            string       `json:"-"`
 	Shop, Provider, Attempt, Order, Operation, OperationID, Reference, Callback string
 	Amount                                                                      int64
 	Return                                                                      url.Values
@@ -118,7 +119,7 @@ func (g Gateway) start(ctx context.Context, a operation, transport http.RoundTri
 		}
 		switch a.Provider {
 		case "snapppay":
-			return in.Snapp(ctx, snapppay.Client{Transport: transport}, snapppay.ServiceURL(g.BaseURL), g.Snapp, lines, true)
+			return in.Snapp(ctx, snapppay.Client{Transport: transport}, snapppay.ServiceURL(g.BaseURL), g.Snapp, lines)
 		case "torobpay":
 			return in.Torob(ctx, torobpay.Client{Transport: transport}, g.Torob, lines)
 		default:
@@ -169,11 +170,16 @@ func (g Gateway) call(ctx context.Context, a operation, transport http.RoundTrip
 	case "torobpay":
 		out.Outcome, err = (torobpay.Client{Transport: transport}).Outcome(ctx, g.Torob, ref, a.Amount, a.InquiryOnly)
 	case "digipay":
-		if code, valid := reconcile.DigiTracking(a.Return, a.Attempt, a.Amount); valid {
+		for _, candidate := range a.Candidates {
+			code, valid := reconcile.DigiTracking(candidate, a.Attempt, a.Amount)
+			if !valid {
+				continue
+			}
 			err = (digipay.Client{Transport: transport}).Verify(ctx, g.Digi, a.Attempt, code, a.Amount)
 			if err == nil {
 				out.Reference = code
 				out.Outcome = "success"
+				break
 			}
 		}
 	case "bale", "saman":

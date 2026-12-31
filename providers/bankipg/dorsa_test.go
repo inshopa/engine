@@ -68,3 +68,18 @@ func TestDorsaPurchaseRedirectBinding(t *testing.T) {
 		t.Fatal("untrusted redirect must leave initiation unresolved")
 	}
 }
+
+func TestDorsaLoginFailure(t *testing.T) {
+	calls := 0
+	c := Client{Transport: dorsaTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if !strings.HasSuffix(r.URL.Path, "/token/getToken") {
+			t.Fatal("purchase after failed login")
+		}
+		return nil, context.DeadlineExceeded
+	})}
+	_, err := c.DorsaRequest(t.Context(), DorsaCredential{Username: "seller", Password: "fixture", Terminal: 27, Cluster: "dorsa1"}, Payment{OrderID: 11, Amount: 10000, Callback: "https://shop.example/return"}, "09120000000")
+	if !errors.Is(err, ErrNotStarted) || errors.Is(err, ErrRejected) || calls != 1 {
+		t.Fatal(calls, err)
+	}
+}

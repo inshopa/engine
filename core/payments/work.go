@@ -64,7 +64,7 @@ func RetryDelay(attempt int, ceiling time.Duration) time.Duration {
 type PaymentWork struct {
 	Status                                  string
 	CanInquire, HasCallback, BoundReference bool
-	ReplayLocalMock                         bool
+	ReplayLocalMock, VerifyWithoutReference bool
 	Claim                                   func() (bool, error)
 	Start                                   func() (bool, error)
 	Reconcile                               func(operation string) (bool, error)
@@ -84,6 +84,9 @@ func RunPayment(w PaymentWork) (bool, error) {
 		status = "initiating"
 	}
 	op := NextWork("payment", status, w.CanInquire, w.HasCallback)
+	if status == "unknown" && w.HasCallback && w.VerifyWithoutReference {
+		op = "verify"
+	}
 	if w.CanRecheck() {
 		op = "inquiry"
 	}

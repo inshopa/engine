@@ -10,6 +10,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"inshopa.ir/engine/core/orders"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,15 @@ import (
 
 // Exercise the actual checkout, provider clients, callback route and persisted
 // job. Only the HTTP transport is replaced, including after recreating Server.
+func TestOrderClosesDuringStart(t *testing.T) {
+	for _, kind := range []string{"expired", "cancelled"} {
+		t.Run(kind, func(t *testing.T) {
+			probe := &providerProbe{t: t, name: "zibal", closeDuringStart: kind}
+			testCheckout(t, checkoutCase{provider: "zibal", gateway: recoveryGateway(t, "zibal"), run: probe.exercise})
+		})
+	}
+}
+
 func TestPaymentRecovery(t *testing.T) {
 	for _, name := range []string{"zibal", "zarinpal", "payping", "snapppay", "torobpay", "sadad", "parsian", "pasargad", "irankish", "behpardakht", "digipay", "bale"} {
 		t.Run(name, func(t *testing.T) {
@@ -87,12 +97,13 @@ func recoveryGateway(t *testing.T, name string) Gateway {
 }
 
 type providerProbe struct {
-	t                                *testing.T
-	name, aid, order, state          string
-	loseStart, rejectStart           bool
-	starts, verifies, settles, reads int
-	duringStart                      func(string)
-	duplicate                        func()
+	closeDuringStart                         string
+	t                                        *testing.T
+	name, aid, order, state                  string
+	loseStart, rejectStart                   bool
+	starts, verifies, settles, reads, offers int
+	duringStart                              func(string)
+	duplicate                                func()
 }
 
 func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checkout func() (int, object)) {
@@ -106,9 +117,49 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 			// A second worker enters after the commit while the first is still sending.
 			r := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: s.Config.Shops[shop]}
 			r.pay(key)
+			if p.closeDuringStart != "" {
+				var order string
+				if err := s.DB.QueryRow("SELECT order_id,shop_id FROM payment_attempts WHERE id=$1", key).Scan(&order, &r.scope); err != nil {
+					t.Fatal(err)
+				}
+				if p.closeDuringStart == "expired" {
+					if _, err := s.DB.Exec("UPDATE orders SET expires_at=now()-interval '1 second' WHERE id=$1", order); err != nil {
+						t.Fatal(err)
+					}
+					if err := r.expire(order); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := r.atomic(func() error {
+					if err := r.Release(r.Context(), order); err != nil {
+						return err
+					}
+					return r.CancelOrder(r.Context(), orders.CancelOrderInput{OrderID: order})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	if p.name == "behpardakht" && !p.loseStart {
+		p.duringStart = func(order string) {
+			var aid string
+			if err := s.DB.QueryRow("SELECT id FROM payment_attempts WHERE shop_id=shop_uuid($1) AND bank_order_id=$2", shop, order).Scan(&aid); err != nil {
+				t.Fatal(err)
+			}
+			form := url.Values{"RefId": {"MellatToken"}, "ResCode": {"0"}, "SaleOrderId": {order}, "SaleReferenceId": {"123456"}}
+			req := httptest.NewRequest("POST", "/return/"+shop+"/"+aid, strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, req)
+			if w.Code != 200 || p.verifies != 0 {
+				t.Fatal("unbound early receipt", w.Code, p.verifies)
+			}
 		}
 	}
 	code, out := checkout()
+	if p.name == "snapppay" && p.offers != 1 {
+		t.Fatalf("eligibility requests: %d", p.offers)
+	}
 	want := 200
 	if p.loseStart {
 		want = 202
@@ -121,6 +172,8 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		form := url.Values{"orderId": {p.aid}}
 		path := "/return/" + shop + "/" + p.aid
 		switch p.name {
+		case "digipay":
+			form = url.Values{"type": {"13"}, "result": {"SUCCESS"}, "providerId": {p.aid}, "amount": {"10100"}, "trackingCode": {"123456790"}}
 		case "behpardakht":
 			form = url.Values{"RefId": {"MellatToken"}, "ResCode": {"0"}, "SaleOrderId": {p.order}, "SaleReferenceId": {"123456"}}
 		case "snapppay":
@@ -168,6 +221,24 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		}
 		r.process("payment", p.aid)
 	}
+	if p.closeDuringStart != "" {
+		if out["payment_url"] != nil || out["payment_form"] != nil {
+			t.Fatal("closed order exposed a redirect")
+		}
+		callback()
+		for range 3 {
+			restart()
+		}
+		want := "accepted"
+		if p.closeDuringStart == "cancelled" {
+			want = "cancelled"
+		}
+		var count int
+		if err := s.DB.QueryRow("SELECT count(*) FROM verified_charges WHERE attempt_id=$1 AND disposition=$2", p.aid, want).Scan(&count); err != nil || count != 1 || p.starts != 1 {
+			t.Fatalf("charges=%d want=%s err=%v probe=%+v", count, want, err, p)
+		}
+		return
+	}
 	if p.rejectStart {
 		check("failed", 0)
 		restart()
@@ -183,6 +254,28 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		if p.starts != 1 {
 			t.Fatal("replayed initiation")
 		}
+		if p.name == "digipay" {
+			callback()
+			restart()
+			check("verified", 1)
+			r := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: s.Config.Shops[shop]}
+			a, _, err := r.load(p.aid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err = r.persistStart(a, payments.StartResult{State: payments.Started, Reference: "v2:late", URL: "https://www.mydigipay.com/web-pay/tgs/v2:late"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			callback()
+			var ticket, code string
+			if err = s.DB.QueryRow("SELECT digipay_ticket,provider_reference FROM payment_attempts WHERE id=$1", p.aid).Scan(&ticket, &code); err != nil || ticket != "v2:late" || code != "123456790" || p.verifies != 1 || p.starts != 1 {
+				t.Fatal("late ticket", ticket, code, err, p)
+			}
+			check("verified", 1)
+			return
+		}
 		if p.name != "zibal" {
 			return
 		}
@@ -192,12 +285,15 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		// Re-enter the actual callback while the provider request is in flight.
 		if p.name == "behpardakht" {
 			p.duplicate = callback
+			restart() // Only the early receipt is available after restart.
+		} else {
+			callback()
 		}
-		callback()
 		if p.name != "bale" {
 			check("pending", 0)
 		}
 	}
+	var extra string
 	switch p.name {
 	case "zibal", "zarinpal", "payping", "pasargad", "irankish":
 		// A negative provider report ends the current job. A later callback
@@ -206,6 +302,28 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 			p.state = "failed"
 			restart()
 			check("failed", 0)
+			if p.name == "zibal" {
+				// A retry was dispatched before the first payment was confirmed late.
+				r := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: s.Config.Shops[shop]}
+				a, _, err := r.load(p.aid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.scope = a.Scope
+				if err = r.atomic(func() error {
+					extra, err = r.Attempt(r.Context(), a.Scope, a.Order, a.GatewayID, a.Amount, "other-charge")
+					if err != nil {
+						return err
+					}
+					claimed, err := commercepg.ClaimStart(r.Context(), r.tx, commercepg.PaymentKey{ShopID: a.Scope, OrderID: a.Order, AttemptID: extra}, a.GatewayID, a.Amount, false, func() (bool, error) { return true, nil })
+					if err == nil && !claimed {
+						return errors.New("retry not claimed")
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			p.state = "paid"
 			callback()
 		}
@@ -238,6 +356,18 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 			t.Fatalf("conflicting late reply: %v", err)
 		}
 		check("verified", 1)
+	}
+	if extra != "" {
+		r := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: s.Config.Shops[shop]}
+		for range 2 {
+			if _, err := r.settle(payments.Evidence{AttemptID: extra, Reference: "7150", Amount: 10100, Outcome: "success"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var count int
+		if err := s.DB.QueryRow("SELECT count(*) FROM verified_charges WHERE attempt_id=$1 AND disposition='extra'", extra).Scan(&count); err != nil || count != 1 {
+			t.Fatal("extra charge", count, err)
+		}
 	}
 	before := p.verifies + p.settles + p.reads
 	callback()
@@ -276,6 +406,12 @@ func (p *providerProbe) start(body string) (*http.Response, error) {
 }
 
 func (p *providerProbe) track() string {
+	switch p.closeDuringStart {
+	case "expired":
+		return "7140"
+	case "cancelled":
+		return "7141"
+	}
 	if p.loseStart {
 		return "7124"
 	}
@@ -288,6 +424,10 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	switch p.name {
 	case "digipay":
+		if path == "/digipay/api/purchases/verify" {
+			p.verifies++
+			return reply(fmt.Sprintf(`{"result":{"status":0},"providerId":%q,"trackingCode":"123456790","amount":10100,"paymentGateway":10}`, p.aid))
+		}
 		if path == "/digipay/api/tickets/business" {
 			return p.start("")
 		}
@@ -364,6 +504,7 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 		txn := "S" + strings.ReplaceAll(p.aid, "-", "")
 		switch path {
 		case "/api/online/offer/v1/eligible":
+			p.offers++
 			return reply(`{"successful":true,"response":{"eligible":true,"title_message":"test","description":"test"}}`)
 		case "/api/online/payment/v1/token":
 			p.state = "PENDING"
@@ -438,6 +579,9 @@ func (p *providerProbe) bank(req *http.Request) (*http.Response, error) {
 			return reply(envelope("<Token>7123</Token><Status>0</Status><RRN>6789</RRN>"))
 		case "bpPayRequest":
 			p.order = strconv.FormatInt(op.Order, 10)
+			if p.duringStart != nil {
+				p.duringStart(p.order)
+			}
 			return p.start(envelope("0,MellatToken"))
 		case "bpVerifyRequest", "bpInquiryRequest", "bpSettleRequest":
 			if p.order != fmt.Sprint(op.Order) || op.Sale != op.Order || op.Receipt != 123456 {

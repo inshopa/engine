@@ -30,6 +30,21 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 			response = `{"access_token":"token"}`
 		case "/digipay/api/tickets/business":
 			starts++
+			var in struct{ ProviderID string }
+			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+				t.Fatal(err)
+			}
+			aid = in.ProviderID
+			early := url.Values{"type": {"13"}, "result": {"SUCCESS"}, "providerId": {aid}, "amount": {"10100"}, "trackingCode": {tracking}}
+			for range 2 {
+				r := httptest.NewRequest("POST", "/return/"+shop+"/"+aid, strings.NewReader(early.Encode()))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				w := httptest.NewRecorder()
+				s.Handler().ServeHTTP(w, r)
+				if w.Code != 200 || verifies != 0 {
+					t.Fatal("early callback", w.Code, verifies)
+				}
+			}
 			response = `{"result":{"status":0},"ticket":"v2:example","redirectUrl":"https://www.mydigipay.com/web-pay/tgs/v2:example"}`
 		case "/digipay/api/purchases/verify":
 			verifies++
@@ -84,7 +99,12 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 		}
 	}
 	callback("1", 400)
-	callback("10100", 200)
+	next, err := New(s.DB, s.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.paymentTransport = s.paymentTransport
+	s = next
 	check("")
 	run := func(kind string) {
 		if _, err := s.DB.Exec("UPDATE jobs SET due=now() WHERE shop=$1 AND id=$2", shop, kind+"-"+aid); err != nil {
@@ -93,6 +113,8 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 		r := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: s.Config.Shops[shop]}
 		r.process(kind, aid)
 	}
+	run("payment")
+	check("")
 	run("payment")
 	check(tracking)
 	callback("10100", 200)
