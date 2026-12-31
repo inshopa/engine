@@ -2,12 +2,12 @@ package host
 
 import (
 	"bytes"
-	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/dashboard"
 )
 
@@ -82,23 +82,8 @@ func (r *request) buyerExtra(w http.ResponseWriter) bool {
 		r.SetPathValue("imageId", r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
 		r.getImage(w, r.Request)
 	case "sitemap":
-		rows, err := r.DB.QueryContext(r.Context(), `SELECT p.id,coalesce(json_agg(i.id ORDER BY i.position,i.id) FILTER(WHERE i.id IS NOT NULL),'[]') FROM products p LEFT JOIN product_images i ON i.shop_id=p.shop_id AND i.product_id=p.id WHERE p.shop_id=$1 AND p.status='published' GROUP BY p.id ORDER BY p.id`, r.scope)
+		items, err := commercepg.New(r.DB).Sitemap(r.Context(), r.scope)
 		if err != nil {
-			fail(w, r.Request, err)
-			return true
-		}
-		defer rows.Close()
-		items := []object{}
-		for rows.Next() {
-			var key string
-			var images json.RawMessage
-			if err := rows.Scan(&key, &images); err != nil {
-				fail(w, r.Request, err)
-				return true
-			}
-			items = append(items, object{"id": key, "images": images})
-		}
-		if err = rows.Err(); err != nil {
 			fail(w, r.Request, err)
 			return true
 		}

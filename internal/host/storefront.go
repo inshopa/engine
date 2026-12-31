@@ -11,6 +11,7 @@ import (
 
 	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/core/orders"
+	"inshopa.ir/engine/core/value"
 	"inshopa.ir/engine/dashboard"
 	"inshopa.ir/engine/management"
 	"inshopa.ir/engine/providers/snapppay"
@@ -46,10 +47,8 @@ func (s *Server) storefront(m *http.ServeMux) {
 		},
 		Refresh: func(req *http.Request, b orders.Buyer) error {
 			r := buyerRequest(req)
-			var aid string
-			err := s.DB.QueryRowContext(req.Context(), `SELECT a.id FROM orders o JOIN payment_attempts a ON (o.shop_id,o.id)=(a.shop_id,a.order_id)
- WHERE o.shop_id=$1 AND o.buyer_user_id=$2 AND o.id=$3 AND a.status IN ('pending','unknown') ORDER BY a.created_at DESC LIMIT 1`, r.scope, b.UserID, req.PathValue("orderId")).Scan(&aid)
-			if err == sql.ErrNoRows {
+			aid, err := commercepg.New(s.DB).BuyerRefreshAttempt(req.Context(), r.scope, b.UserID, req.PathValue("orderId"))
+			if err == value.Missing {
 				return nil
 			}
 			if err != nil {
@@ -168,14 +167,13 @@ func (r *request) readiness() (v dashboard.Readiness, err error) {
 	if err != nil {
 		return
 	}
-	db := interface {
-		QueryRowContext(context.Context, string, ...any) *sql.Row
-	}(r.DB)
+	store := commercepg.New(r.DB)
 	if r.tx != nil {
-		db = r.tx
+		store = commercepg.New(r.tx)
 	}
-	err = db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT FROM products p JOIN product_variants v ON (p.shop_id,p.id)=(v.shop_id,v.product_id) WHERE p.shop_id=$1 AND p.status='published' AND v.status='active' AND ((v.combination_key='default')=(p.variant_mode='simple'))), EXISTS(SELECT FROM shipping_settings WHERE shop_id=$1)`, r.scope).Scan(&v.Products, &v.Shipping)
-	v.Shipping = v.Shipping && len(r.config.Cities) > 0
+	setup, err := store.ShopSetup(r.Context(), r.scope)
+	v.Products = setup.ProductsReady
+	v.Shipping = setup.ShippingReady && len(r.config.Cities) > 0
 	return
 }
 func storeInfo(w http.ResponseWriter, req *http.Request) {

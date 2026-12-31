@@ -38,32 +38,32 @@ func (s Store) CreateReservation(ctx context.Context, in orders.CreateReservatio
 
 func (s Store) GetCart(ctx context.Context, in orders.GetCartInput) (orders.GetCartRecord, error) {
 	v, err := s.q.CommerceGetCart(ctx, dbquery.CommerceGetCartParams(in))
-	return orders.GetCartRecord(v), missing(err)
+	return orders.GetCartRecord(v), Missing(err)
 }
 
 func (s Store) GetCheckoutQuote(ctx context.Context, in orders.GetCheckoutQuoteInput) (orders.GetCheckoutQuoteRecord, error) {
 	v, err := s.q.CommerceGetCheckoutQuote(ctx, dbquery.CommerceGetCheckoutQuoteParams(in))
-	return orders.GetCheckoutQuoteRecord(v), missing(err)
+	return orders.GetCheckoutQuoteRecord(v), Missing(err)
 }
 
 func (s Store) GetFirstAttempt(ctx context.Context, in orders.GetFirstAttemptInput) (string, error) {
 	v, err := s.q.CommerceGetFirstAttempt(ctx, dbquery.CommerceGetFirstAttemptParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) GetIdempotentOrder(ctx context.Context, in orders.GetIdempotentOrderInput) (orders.GetIdempotentOrderRecord, error) {
 	v, err := s.q.CommerceGetIdempotentOrder(ctx, dbquery.CommerceGetIdempotentOrderParams(in))
-	return orders.GetIdempotentOrderRecord(v), missing(err)
+	return orders.GetIdempotentOrderRecord(v), Missing(err)
 }
 
 func (s Store) GetPurchasableVariantProduct(ctx context.Context, in orders.GetPurchasableVariantProductInput) (string, error) {
 	v, err := s.q.CommerceGetPurchasableVariantProduct(ctx, dbquery.CommerceGetPurchasableVariantProductParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) IsFullyRefunded(ctx context.Context, in orders.IsFullyRefundedInput) (bool, error) {
 	v, err := s.q.CommerceIsFullyRefunded(ctx, dbquery.CommerceIsFullyRefundedParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) ListCartItems(ctx context.Context, in orders.ListCartItemsInput) ([]orders.ListCartItemsRecord, error) {
@@ -104,17 +104,17 @@ func (s Store) ListQuoteItems(ctx context.Context, in orders.ListQuoteItemsInput
 
 func (s Store) LockBuyerOrderForCancel(ctx context.Context, in orders.LockBuyerOrderForCancelInput) (orders.LockBuyerOrderForCancelRecord, error) {
 	v, err := s.q.CommerceLockBuyerOrderForCancel(ctx, dbquery.CommerceLockBuyerOrderForCancelParams(in))
-	return orders.LockBuyerOrderForCancelRecord(v), missing(err)
+	return orders.LockBuyerOrderForCancelRecord(v), Missing(err)
 }
 
 func (s Store) LockBuyerOrderForRetry(ctx context.Context, in orders.LockBuyerOrderForRetryInput) (orders.LockBuyerOrderForRetryRecord, error) {
 	v, err := s.q.CommerceLockBuyerOrderForRetry(ctx, dbquery.CommerceLockBuyerOrderForRetryParams(in))
-	return orders.LockBuyerOrderForRetryRecord(v), missing(err)
+	return orders.LockBuyerOrderForRetryRecord(v), Missing(err)
 }
 
 func (s Store) LockCart(ctx context.Context, in orders.LockCartInput) (string, error) {
 	v, err := s.q.CommerceLockCart(ctx, dbquery.CommerceLockCartParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) LockFulfillmentOrder(ctx context.Context, in orders.LockFulfillmentOrderInput) (orders.LockFulfillmentOrderRecord, error) {
@@ -125,12 +125,12 @@ func (s Store) LockFulfillmentOrder(ctx context.Context, in orders.LockFulfillme
 		AcceptedPaymentAttemptID: value.String(v.AcceptedPaymentAttemptID),
 		ShipmentHold:             v.ShipmentHold,
 		Tracking:                 v.Tracking,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) ReadShipping(ctx context.Context, in orders.ReadShippingInput) (orders.ReadShippingRecord, error) {
 	v, err := s.q.CommerceReadShipping(ctx, dbquery.CommerceReadShippingParams(in))
-	return orders.ReadShippingRecord(v), missing(err)
+	return orders.ReadShippingRecord(v), Missing(err)
 }
 
 func (s Store) RemoveCartItem(ctx context.Context, in orders.RemoveCartItemInput) error {
@@ -139,7 +139,7 @@ func (s Store) RemoveCartItem(ctx context.Context, in orders.RemoveCartItemInput
 
 func (s Store) ReservationsHeld(ctx context.Context, in orders.ReservationsHeldInput) (bool, error) {
 	v, err := s.q.CommerceReservationsHeld(ctx, dbquery.CommerceReservationsHeldParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) SaveQuote(ctx context.Context, in orders.SaveQuoteInput) error {
@@ -156,19 +156,31 @@ func (s Store) SetFulfillment(ctx context.Context, in orders.SetFulfillmentInput
 
 func (s Store) FindRetryAttempt(ctx context.Context, in orders.FindRetryAttemptInput) (orders.FindRetryAttemptRecord, error) {
 	v, err := s.q.PaymentFindRetryAttempt(ctx, dbquery.PaymentFindRetryAttemptParams(in))
-	return orders.FindRetryAttemptRecord(v), missing(err)
+	return orders.FindRetryAttemptRecord(v), Missing(err)
 }
 
 func (s Store) HasUnfailedAttempt(ctx context.Context, in orders.HasUnfailedAttemptInput) (bool, error) {
 	v, err := s.q.PaymentHasUnfailedAttempt(ctx, dbquery.PaymentHasUnfailedAttemptParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) LastAttemptProvider(ctx context.Context, in orders.LastAttemptProviderInput) (string, error) {
 	v, err := s.q.PaymentLastAttemptProvider(ctx, dbquery.PaymentLastAttemptProviderParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) SetShipping(ctx context.Context, shop string, in orders.ReadShippingRecord) error {
 	return s.q.ShopWriteUpdateShipping1(ctx, dbquery.ShopWriteUpdateShipping1Params{ShopID: shop, OriginProvince: in.OriginProvince, OriginCity: in.OriginCity, Coverage: in.Coverage, LocalFeeIrr: in.LocalFeeIrr, OtherFeeIrr: in.OtherFeeIrr})
+}
+
+// Cancellation uses the latest attempt regardless of its status.
+func (s Store) CancellationAttempt(ctx context.Context, shop, order string) (id, provider string, err error) {
+	row, err := s.q.PaymentCancellationAttempt(ctx, dbquery.PaymentCancellationAttemptParams{ShopID: shop, OrderID: order})
+	return row.ID, row.Provider, Missing(err)
+}
+
+// Buyer refresh considers only unresolved attempts owned by this buyer.
+func (s Store) BuyerRefreshAttempt(ctx context.Context, shop, buyer, order string) (string, error) {
+	id, err := s.q.PaymentBuyerRefreshAttempt(ctx, dbquery.PaymentBuyerRefreshAttemptParams{ShopID: shop, BuyerID: buyer, OrderID: order})
+	return id, Missing(err)
 }

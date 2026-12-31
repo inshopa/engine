@@ -67,8 +67,7 @@ func (s *Server) management(mux *http.ServeMux) {
 	}
 	product := func(req *http.Request) (*request, error) {
 		r, _ := actor(req)
-		var found bool
-		err := s.DB.QueryRowContext(req.Context(), "SELECT EXISTS(SELECT FROM products WHERE shop_id=$1 AND id::text=$2)", r.scope, req.PathValue("productId")).Scan(&found)
+		found, err := commercepg.New(s.DB).ProductBelongsToShop(req.Context(), r.scope, req.PathValue("productId"))
 		if err == nil && !found {
 			err = problem(404, "PRODUCT_NOT_FOUND", "")
 		}
@@ -160,21 +159,21 @@ func (r *request) Audit(ctx context.Context, action, target string, data any) er
 	return r.exec("INSERT INTO audit_log(shop_id,action,target,data,dashboard_actor) VALUES(shop_uuid($1),$2,$3,$4,$5)", r.shop, action, target, string(raw), actor)
 }
 func (r *request) Changed(ctx context.Context, variant string) error {
-	var active, enabled, wasLow bool
-	var sid string
-	var stock, threshold, episode int64
-	err := r.tx.QueryRowContext(ctx, `SELECT v.status='active' AND p.status<>'archived' AND ((v.combination_key='default')=(p.variant_mode='simple')),a.enabled,a.is_low,v.stock_available,a.threshold,a.episode,a.shop_id
- FROM stock_alert_rules a JOIN product_variants v ON (a.shop_id,a.variant_id)=(v.shop_id,v.id)
- JOIN products p ON (p.shop_id,p.id)=(v.shop_id,v.product_id)
- WHERE a.variant_id=$1 AND a.shop_id=shop_uuid($2) FOR UPDATE OF a`, variant, r.shop).Scan(&active, &enabled, &wasLow, &stock, &threshold, &episode, &sid)
-	if err == sql.ErrNoRows {
+	shop := r.scope
+	if shop == "" {
+		if err := r.tx.QueryRowContext(ctx, "SELECT commerce_id FROM shops WHERE id=$1", r.shop).Scan(&shop); err != nil {
+			return err
+		}
+	}
+	rule, err := r.Store.LockAlertRule(ctx, shop, variant)
+	if err == value.Missing {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return inventory.Evaluate(ctx, r.Store, inventory.Rule{Shop: sid, Variant: variant, Active: active, Enabled: enabled, Low: wasLow, Available: stock, Threshold: threshold, Episode: episode}, uuid, func(event string, _ time.Time) error {
-		return r.record(ctx, sid, events.Low, variant, event)
+	return inventory.Evaluate(ctx, r.Store, rule, uuid, func(event string, _ time.Time) error {
+		return r.record(ctx, rule.Shop, events.Low, variant, event)
 	})
 }
 
@@ -247,9 +246,6 @@ func (r *request) refundTotal(ctx context.Context, attempt string) (int64, error
 func (r *request) ReturnedTotal(ctx context.Context, in payments.ReturnedTotalInput) (string, error) {
 	n, err := r.refundTotal(ctx, in.AttemptID)
 	return strconv.FormatInt(n, 10), err
-}
-func (r *request) ReturnedTotalForOutcome(ctx context.Context, in payments.ReturnedTotalForOutcomeInput) (string, error) {
-	return r.ReturnedTotal(ctx, payments.ReturnedTotalInput(in))
 }
 func (r *request) IsFullyRefunded(ctx context.Context, in orders.IsFullyRefundedInput) (bool, error) {
 	var charge int64

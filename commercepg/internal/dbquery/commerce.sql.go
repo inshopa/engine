@@ -835,6 +835,49 @@ func (q *Queries) CommerceSetFulfillment(ctx context.Context, arg CommerceSetFul
 	return err
 }
 
+const PaymentBuyerRefreshAttempt = `-- name: PaymentBuyerRefreshAttempt :one
+SELECT a.id FROM orders o JOIN payment_attempts a ON (o.shop_id,o.id)=(a.shop_id,a.order_id)
+WHERE o.shop_id=$1 AND o.buyer_user_id=$2 AND o.id=$3
+AND a.status IN ('pending','unknown')
+ORDER BY a.created_at DESC,a.id DESC LIMIT 1
+`
+
+type PaymentBuyerRefreshAttemptParams struct {
+	ShopID  string
+	BuyerID string
+	OrderID string
+}
+
+func (q *Queries) PaymentBuyerRefreshAttempt(ctx context.Context, arg PaymentBuyerRefreshAttemptParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, PaymentBuyerRefreshAttempt, arg.ShopID, arg.BuyerID, arg.OrderID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const PaymentCancellationAttempt = `-- name: PaymentCancellationAttempt :one
+SELECT id,provider FROM payment_attempts
+WHERE shop_id=$1 AND order_id=$2
+ORDER BY created_at DESC,id DESC LIMIT 1
+`
+
+type PaymentCancellationAttemptParams struct {
+	ShopID  string
+	OrderID string
+}
+
+type PaymentCancellationAttemptRow struct {
+	ID       string
+	Provider string
+}
+
+func (q *Queries) PaymentCancellationAttempt(ctx context.Context, arg PaymentCancellationAttemptParams) (PaymentCancellationAttemptRow, error) {
+	row := q.db.QueryRowContext(ctx, PaymentCancellationAttempt, arg.ShopID, arg.OrderID)
+	var i PaymentCancellationAttemptRow
+	err := row.Scan(&i.ID, &i.Provider)
+	return i, err
+}
+
 const PaymentChargeRecorded = `-- name: PaymentChargeRecorded :one
 SELECT EXISTS(SELECT 1 FROM verified_charges WHERE attempt_id=$1)
 `

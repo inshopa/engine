@@ -331,7 +331,7 @@ func (s Store) AlertRules(ctx context.Context, shop, product string) ([]inventor
 func (s Store) SetAlert(ctx context.Context, shop, product, variant string, threshold int64, enabled bool) error {
 	id, err := s.StockAlertLockVariant(ctx, StockAlertLockVariantParams{ShopID: shop, ProductID: product, ID: variant})
 	if err != nil {
-		return missing(err)
+		return Missing(err)
 	}
 	return s.StockAlertUpsertRule(ctx, StockAlertUpsertRuleParams{ShopID: shop, VariantID: id, Threshold: threshold, Enabled: enabled})
 }

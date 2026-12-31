@@ -31,12 +31,12 @@ func (s Store) MarkResolution(ctx context.Context, in payments.MarkResolutionInp
 
 func (s Store) PaymentHolds(ctx context.Context, in payments.ReservationsHeldInput) (bool, error) {
 	v, err := s.q.CommerceReservationsHeld(ctx, dbquery.CommerceReservationsHeldParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) ChargeRecorded(ctx context.Context, in payments.ChargeRecordedInput) (bool, error) {
 	v, err := s.q.PaymentChargeRecorded(ctx, dbquery.PaymentChargeRecordedParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) CreateVerifiedCharge(ctx context.Context, in payments.CreateVerifiedChargeInput) error {
@@ -50,7 +50,7 @@ func (s Store) LockAttemptAmount(ctx context.Context, in payments.LockAttemptAmo
 		ExpectedAmountIrr: v.ExpectedAmountIrr,
 		ProviderReference: value.String(v.ProviderReference),
 		Provider:          v.Provider,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) MarkFailedReference(ctx context.Context, in payments.MarkFailedReferenceInput) error {
@@ -73,27 +73,27 @@ func (s Store) MarkVerified(ctx context.Context, in payments.MarkVerifiedInput) 
 
 func (s Store) ReadAttemptOrder(ctx context.Context, in payments.ReadAttemptOrderInput) (string, error) {
 	v, err := s.q.PaymentReadAttemptOrder(ctx, dbquery.PaymentReadAttemptOrderParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) AcceptedAttemptLock(ctx context.Context, in payments.AcceptedAttemptLockInput) (value.String, error) {
 	v, err := s.q.RefundAcceptedAttemptLock(ctx, dbquery.RefundAcceptedAttemptLockParams(in))
-	return value.String(v), missing(err)
+	return value.String(v), Missing(err)
 }
 
 func (s Store) ActiveRequest(ctx context.Context, in payments.ActiveRequestInput) (bool, error) {
 	v, err := s.q.RefundActiveRequest(ctx, dbquery.RefundActiveRequestParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) ConsumedQuantity(ctx context.Context, in payments.ConsumedQuantityInput) (string, error) {
 	v, err := s.q.RefundConsumedQuantity(ctx, dbquery.RefundConsumedQuantityParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) CreateOutcome(ctx context.Context, in payments.CreateOutcomeInput) (int64, error) {
 	v, err := s.q.RefundCreateOutcome(ctx, dbquery.RefundCreateOutcomeParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) CreateRequest(ctx context.Context, in payments.CreateRequestInput) error {
@@ -106,7 +106,7 @@ func (s Store) CreateStockAdjustment(ctx context.Context, in payments.CreateStoc
 
 func (s Store) CreateWorkflow(ctx context.Context, in payments.CreateWorkflowInput) (time.Time, error) {
 	v, err := s.q.RefundCreateWorkflow(ctx, dbquery.RefundCreateWorkflowParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) HoldShipment(ctx context.Context, in payments.HoldShipmentInput) error {
@@ -119,27 +119,27 @@ func (s Store) IncrementItemRestocked(ctx context.Context, in payments.Increment
 
 func (s Store) ItemLock(ctx context.Context, in payments.ItemLockInput) (payments.ItemLockRecord, error) {
 	v, err := s.q.RefundItemLock(ctx, dbquery.RefundItemLockParams(in))
-	return payments.ItemLockRecord(v), missing(err)
+	return payments.ItemLockRecord(v), Missing(err)
 }
 
 func (s Store) OrderID(ctx context.Context, in payments.OrderIDInput) (string, error) {
 	v, err := s.q.RefundOrderID(ctx, dbquery.RefundOrderIDParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) OutcomeChargeLock(ctx context.Context, in payments.OutcomeChargeLockInput) (payments.OutcomeChargeLockRecord, error) {
 	v, err := s.q.RefundOutcomeChargeLock(ctx, dbquery.RefundOutcomeChargeLockParams(in))
-	return payments.OutcomeChargeLockRecord(v), missing(err)
+	return payments.OutcomeChargeLockRecord(v), Missing(err)
 }
 
 func (s Store) OutcomeReplay(ctx context.Context, in payments.OutcomeReplayInput) (payments.OutcomeReplayRecord, error) {
 	v, err := s.q.RefundOutcomeReplay(ctx, dbquery.RefundOutcomeReplayParams(in))
-	return payments.OutcomeReplayRecord(v), missing(err)
+	return payments.OutcomeReplayRecord(v), Missing(err)
 }
 
 func (s Store) ReferenceExists(ctx context.Context, in payments.ReferenceExistsInput) (bool, error) {
 	v, err := s.q.RefundReferenceExists(ctx, dbquery.RefundReferenceExistsParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) RefreshShipmentHold(ctx context.Context, in payments.RefreshShipmentHoldInput) error {
@@ -148,12 +148,12 @@ func (s Store) RefreshShipmentHold(ctx context.Context, in payments.RefreshShipm
 
 func (s Store) RequestChargeLock(ctx context.Context, in payments.RequestChargeLockInput) (int64, error) {
 	v, err := s.q.RefundRequestChargeLock(ctx, dbquery.RefundRequestChargeLockParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) RequestLock(ctx context.Context, in payments.RequestLockInput) (payments.RequestLockRecord, error) {
 	v, err := s.q.RefundRequestLock(ctx, dbquery.RefundRequestLockParams(in))
-	return payments.RequestLockRecord(v), missing(err)
+	return payments.RequestLockRecord(v), Missing(err)
 }
 
 func (s Store) RequestOrderLock(ctx context.Context, in payments.RequestOrderLockInput) (payments.RequestOrderLockRecord, error) {
@@ -162,12 +162,12 @@ func (s Store) RequestOrderLock(ctx context.Context, in payments.RequestOrderLoc
 		ShopID:                   v.ShopID,
 		AcceptedPaymentAttemptID: value.String(v.AcceptedPaymentAttemptID),
 		FulfillmentStatus:        v.FulfillmentStatus,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) RequestReplay(ctx context.Context, in payments.RequestReplayInput) (payments.RequestReplayRecord, error) {
 	v, err := s.q.RefundRequestReplay(ctx, dbquery.RefundRequestReplayParams(in))
-	return payments.RequestReplayRecord(v), missing(err)
+	return payments.RequestReplayRecord(v), Missing(err)
 }
 
 func (s Store) ResolveWorkflow(ctx context.Context, in payments.ResolveWorkflowInput) error {
@@ -180,17 +180,12 @@ func (s Store) RespondWorkflow(ctx context.Context, in payments.RespondWorkflowI
 
 func (s Store) RestockVariant(ctx context.Context, in payments.RestockVariantInput) (int64, error) {
 	v, err := s.q.RefundRestockVariant(ctx, dbquery.RefundRestockVariantParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) ReturnedTotal(ctx context.Context, in payments.ReturnedTotalInput) (string, error) {
 	v, err := s.q.RefundReturnedTotal(ctx, dbquery.RefundReturnedTotalParams(in))
-	return v, missing(err)
-}
-
-func (s Store) ReturnedTotalForOutcome(ctx context.Context, in payments.ReturnedTotalForOutcomeInput) (string, error) {
-	v, err := s.q.RefundReturnedTotalForOutcome(ctx, dbquery.RefundReturnedTotalForOutcomeParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) UpdateRequest(ctx context.Context, in payments.UpdateRequestInput) error {
@@ -199,7 +194,7 @@ func (s Store) UpdateRequest(ctx context.Context, in payments.UpdateRequestInput
 
 func (s Store) WithdrawOrderLock(ctx context.Context, in payments.WithdrawOrderLockInput) (string, error) {
 	v, err := s.q.RefundWithdrawOrderLock(ctx, dbquery.RefundWithdrawOrderLockParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) WithdrawRequest(ctx context.Context, in payments.WithdrawRequestInput) error {
@@ -208,5 +203,5 @@ func (s Store) WithdrawRequest(ctx context.Context, in payments.WithdrawRequestI
 
 func (s Store) WithdrawRequestLock(ctx context.Context, in payments.WithdrawRequestLockInput) (payments.WithdrawRequestLockRecord, error) {
 	v, err := s.q.RefundWithdrawRequestLock(ctx, dbquery.RefundWithdrawRequestLockParams(in))
-	return payments.WithdrawRequestLockRecord(v), missing(err)
+	return payments.WithdrawRequestLockRecord(v), Missing(err)
 }

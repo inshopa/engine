@@ -8,6 +8,7 @@ import (
 	"time"
 
 	pg "inshopa.ir/engine/commercepg"
+	"inshopa.ir/engine/core/catalog"
 	"inshopa.ir/engine/core/media"
 	"inshopa.ir/engine/dashboard"
 	"inshopa.ir/engine/management"
@@ -25,8 +26,8 @@ func (s *Server) images(ctx context.Context, shop, product string) ([]management
 	return out, nil
 }
 func (r *request) lockProduct() error {
-	var id string
-	return r.tx.QueryRowContext(r.Context(), "SELECT id FROM products WHERE shop_id=$1 AND id=$2 FOR UPDATE", r.scope, r.PathValue("productId")).Scan(&id)
+	_, err := r.Store.LockProductIdentity(r.Context(), catalog.LockProductIdentityInput{ShopID: r.scope, ProductID: r.PathValue("productId")})
+	return err
 }
 func (r *request) imageTx(_ *http.Request, fn func(management.ImageTx) error) error {
 	return r.atomic(func() error {
@@ -137,7 +138,7 @@ func (s *Server) cleanupImages(ctx context.Context) error {
 		if e := s.storage.client.Delete(ctx, s.storage.bucket, key); e != nil {
 			return e
 		}
-		if _, e := s.DB.ExecContext(ctx, "DELETE FROM media_objects WHERE id=$1", id); e != nil {
+		if e := pg.New(s.DB).MediaDeleteObject(ctx, pg.MediaDeleteObjectParams{MediaID: id}); e != nil {
 			return e
 		}
 	}

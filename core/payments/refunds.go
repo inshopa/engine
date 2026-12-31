@@ -284,7 +284,7 @@ func UpdateRefund(ctx context.Context, store UpdateStore, actor, sid, rid, key, 
 			if err := queryErr; err != nil {
 				return err
 			}
-			totalReturned, err := number(store.ReturnedTotalForOutcome(ctx, ReturnedTotalForOutcomeInput{AttemptID: attempt}))
+			totalReturned, err := number(store.ReturnedTotal(ctx, ReturnedTotalInput{AttemptID: attempt}))
 			if err != nil {
 				return err
 			}

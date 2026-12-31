@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"inshopa.ir/engine/commercepg"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/core/orders"
+	"inshopa.ir/engine/core/value"
 	"inshopa.ir/engine/dashboard"
 	"inshopa.ir/engine/internal/database"
 	"inshopa.ir/engine/management/contracttest"
@@ -261,6 +262,24 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 	if _, err = db.Exec("INSERT INTO stock_alert_rules(shop_id,variant_id,threshold) VALUES($1,$2,0)", shop, variant); err != nil {
 		t.Fatal(err)
 	}
+	if retryCase {
+		store := commercepg.New(db)
+		items, err := store.Sitemap(ctx, shop)
+		if err != nil || len(items) != 1 || items[0].Images == nil || len(items[0].Images) != 0 {
+			t.Fatal("empty gallery", items, err)
+		}
+		other := uuid()
+		if found, err := store.ProductBelongsToShop(ctx, other, items[0].ID); err != nil || found {
+			t.Fatal("foreign product", found, err)
+		}
+		if _, err := store.LockAlertRule(ctx, other, variant); err != value.Missing {
+			t.Fatal("foreign stock rule", err)
+		}
+		setup, err := store.ShopSetup(ctx, shop)
+		if err != nil || !setup.ProductsReady || !setup.ShippingReady || setup.Province != "a" || setup.City != "b" {
+			t.Fatal("setup", setup, err)
+		}
+	}
 	sessions := []string{}
 	quotes := []string{}
 	dest := object{"destination": object{"full_name": "Test Buyer", "province_id": "a", "city_id": "b", "postal_code": "1234567890", "address": "A valid street address"}}
@@ -388,6 +407,51 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 		}
 		if code, _ := retry("saman"); code != 409 || counts() != after || starts.Load() != 1 {
 			t.Fatal("conflicting retry", code, after, counts(), starts.Load())
+		}
+		// Tie two real attempts in a rollback-only transaction.
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		order := out["order_id"].(string)
+		var buyer string
+		if err := tx.QueryRowContext(ctx, "SELECT buyer_user_id FROM orders WHERE shop_id=$1 AND id=$2", shop, order).Scan(&buyer); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE payment_attempts SET created_at=now(),status='pending' WHERE shop_id=$1 AND order_id=$2", shop, order); err != nil {
+			t.Fatal(err)
+		}
+		store := commercepg.New(tx)
+		first, second := out["attempt_id"].(string), next["attempt_id"].(string)
+		high, low := max(first, second), min(first, second)
+		wantProvider := "custom"
+		if high == first {
+			wantProvider = "saman"
+		}
+		if got, err := store.LastAttemptProvider(ctx, orders.LastAttemptProviderInput{OrderID: order}); err != nil || got != wantProvider {
+			t.Fatal("provider", got, err)
+		}
+		if got, provider, err := store.CancellationAttempt(ctx, shop, order); err != nil || got != high || provider != wantProvider {
+			t.Fatal("cancel", got, provider, err)
+		}
+		if got, err := store.BuyerRefreshAttempt(ctx, shop, buyer, order); err != nil || got != high {
+			t.Fatal("refresh tie", got, err)
+		}
+		if _, err := store.BuyerRefreshAttempt(ctx, shop, uuid(), order); err != value.Missing {
+			t.Fatal("foreign buyer", err)
+		}
+		if _, _, err := store.CancellationAttempt(ctx, uuid(), order); err != value.Missing {
+			t.Fatal("foreign shop", err)
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE payment_attempts SET status='failed' WHERE id=$1", high); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := store.BuyerRefreshAttempt(ctx, shop, buyer, order); err != nil || got != low {
+			t.Fatal("refresh status", got, err)
+		}
+		if got, _, err := store.CancellationAttempt(ctx, shop, order); err != nil || got != high {
+			t.Fatal("cancel status", got, err)
 		}
 		return
 	}

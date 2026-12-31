@@ -46,9 +46,6 @@ SELECT id,request_hash FROM refund_outcomes WHERE shop_id=sqlc.arg(shop_id) AND 
 -- name: RefundOutcomeChargeLock :one
 SELECT amount_irr,disposition FROM verified_charges WHERE attempt_id=sqlc.arg(attempt_id) AND shop_id=sqlc.arg(shop_id) AND order_id=sqlc.arg(order_id) FOR UPDATE;
 
--- name: RefundReturnedTotalForOutcome :one
-SELECT COALESCE(sum(amount_irr),0)::numeric FROM refund_outcomes WHERE payment_attempt_id=sqlc.arg(attempt_id);
-
 -- name: RefundReferenceExists :one
 SELECT EXISTS(SELECT 1 FROM refund_outcomes WHERE shop_id=sqlc.arg(shop_id) AND external_namespace=sqlc.arg(namespace) AND external_reference=sqlc.arg(reference));
 

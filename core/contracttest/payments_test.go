@@ -98,7 +98,7 @@ func (s *refund) OutcomeReplay(context.Context, payments.OutcomeReplayInput) (pa
 func (*refund) OutcomeChargeLock(context.Context, payments.OutcomeChargeLockInput) (payments.OutcomeChargeLockRecord, error) {
 	return payments.OutcomeChargeLockRecord{AmountIrr: 125, Disposition: "accepted"}, nil
 }
-func (*refund) ReturnedTotalForOutcome(context.Context, payments.ReturnedTotalForOutcomeInput) (string, error) {
+func (*refund) ReturnedTotal(context.Context, payments.ReturnedTotalInput) (string, error) {
 	return "0", nil
 }
 func (*refund) ReferenceExists(context.Context, payments.ReferenceExistsInput) (bool, error) {

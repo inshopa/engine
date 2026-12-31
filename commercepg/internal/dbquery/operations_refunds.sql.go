@@ -588,21 +588,6 @@ func (q *Queries) RefundReturnedTotal(ctx context.Context, arg RefundReturnedTot
 	return column_1, err
 }
 
-const RefundReturnedTotalForOutcome = `-- name: RefundReturnedTotalForOutcome :one
-SELECT COALESCE(sum(amount_irr),0)::numeric FROM refund_outcomes WHERE payment_attempt_id=$1
-`
-
-type RefundReturnedTotalForOutcomeParams struct {
-	AttemptID string
-}
-
-func (q *Queries) RefundReturnedTotalForOutcome(ctx context.Context, arg RefundReturnedTotalForOutcomeParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, RefundReturnedTotalForOutcome, arg.AttemptID)
-	var column_1 string
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const RefundSellerList = `-- name: RefundSellerList :many
 SELECT rr.id,rr.shop_id,rr.order_id,rr.payment_attempt_id,pa.provider,pa.provider_mode,rr.kind,rr.requested_amount_irr,rr.approved_amount_irr,rr.returned_amount_irr,rr.reason,rr.seller_response,rr.status,wf.submitted_at,wf.response_due_at,wf.escalation_due_at,wf.responded_at,wf.response_overdue_at,wf.escalated_at,wf.resolved_at FROM refund_requests rr JOIN payment_attempts pa ON pa.id=rr.payment_attempt_id JOIN order_support_workflows wf ON wf.refund_request_id=rr.id WHERE rr.shop_id=$1 AND $2::text<>'' ORDER BY rr.created_at DESC,rr.id LIMIT $4 OFFSET $3
 `

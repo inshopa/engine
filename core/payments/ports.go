@@ -55,7 +55,7 @@ type UpdateStore interface {
 	RequestLock(ctx context.Context, in RequestLockInput) (RequestLockRecord, error)
 	RespondWorkflow(ctx context.Context, in RespondWorkflowInput) error
 	RestockVariant(ctx context.Context, in RestockVariantInput) (int64, error)
-	ReturnedTotalForOutcome(ctx context.Context, in ReturnedTotalForOutcomeInput) (string, error)
+	ReturnedTotal(ctx context.Context, in ReturnedTotalInput) (string, error)
 	UpdateRequest(ctx context.Context, in UpdateRequestInput) error
 	Audit(context.Context, string, string, any) error
 	Changed(context.Context, string) error
@@ -316,10 +316,6 @@ type RestockVariantInput struct {
 }
 
 type ReturnedTotalInput struct {
-	AttemptID string
-}
-
-type ReturnedTotalForOutcomeInput struct {
 	AttemptID string
 }
 

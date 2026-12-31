@@ -43,7 +43,7 @@ func refundTime(v sql.NullTime) *time.Time {
 }
 func (s Store) BuyerOrder(ctx context.Context, user, order string) (string, error) {
 	v, e := s.q.RefundBuyerOrder(ctx, dbquery.RefundBuyerOrderParams{OrderID: order, BuyerID: user})
-	return v, missing(e)
+	return v, Missing(e)
 }
 func (s Store) SellerRefunds(ctx context.Context, user, shop string, limit, offset int) ([]payments.Refund, error) {
 	rows, err := s.q.RefundSellerList(ctx, dbquery.RefundSellerListParams{ShopID: shop, UserID: user, PageLimit: int32(limit), PageOffset: int32(offset)})

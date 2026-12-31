@@ -22,7 +22,7 @@ func (s Store) ActivateDefaultVariant(ctx context.Context, in catalog.ActivateDe
 		Status:         v.Status,
 		CreatedAt:      v.CreatedAt,
 		UpdatedAt:      v.UpdatedAt,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) ArchiveChoiceVariants(ctx context.Context, in catalog.ArchiveChoiceVariantsInput) error {
@@ -39,7 +39,7 @@ func (s Store) ArchiveProduct(ctx context.Context, in catalog.ArchiveProductInpu
 
 func (s Store) ArchiveVariant(ctx context.Context, in catalog.ArchiveVariantInput) (int64, error) {
 	v, err := s.q.CatalogArchiveVariant(ctx, dbquery.CatalogArchiveVariantParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) AssignVariantValue(ctx context.Context, in catalog.AssignVariantValueInput) error {
@@ -48,22 +48,22 @@ func (s Store) AssignVariantValue(ctx context.Context, in catalog.AssignVariantV
 
 func (s Store) BulkSetVariantStock(ctx context.Context, in catalog.BulkSetVariantStockInput) (int64, error) {
 	v, err := s.q.CatalogBulkSetVariantStock(ctx, dbquery.CatalogBulkSetVariantStockParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) CombinationExists(ctx context.Context, in catalog.CombinationExistsInput) (bool, error) {
 	v, err := s.q.CatalogCombinationExists(ctx, dbquery.CatalogCombinationExistsParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) CountOptionValues(ctx context.Context, in catalog.CountOptionValuesInput) (int64, error) {
 	v, err := s.q.CatalogCountOptionValues(ctx, dbquery.CatalogCountOptionValuesParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) CountProducts(ctx context.Context, in catalog.CountProductsInput) (int64, error) {
 	v, err := s.q.CatalogCountProducts(ctx, dbquery.CatalogCountProductsParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) CreateChoiceVariant(ctx context.Context, in catalog.CreateChoiceVariantInput) (catalog.CreateChoiceVariantRecord, error) {
@@ -86,7 +86,7 @@ func (s Store) CreateChoiceVariant(ctx context.Context, in catalog.CreateChoiceV
 		Status:         v.Status,
 		CreatedAt:      v.CreatedAt,
 		UpdatedAt:      v.UpdatedAt,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) CreateMissingDefault(ctx context.Context, in catalog.CreateMissingDefaultInput) (catalog.CreateMissingDefaultRecord, error) {
@@ -101,7 +101,7 @@ func (s Store) CreateMissingDefault(ctx context.Context, in catalog.CreateMissin
 		Status:         v.Status,
 		CreatedAt:      v.CreatedAt,
 		UpdatedAt:      v.UpdatedAt,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) CreateOption(ctx context.Context, in catalog.CreateOptionInput) error {
@@ -143,7 +143,7 @@ func (s Store) CreateProduct(ctx context.Context, in catalog.CreateProductInput)
 		SnapppayCommissionType: value.Int32(v.SnapppayCommissionType),
 		SeoTitle:               v.SeoTitle,
 		SeoDescription:         v.SeoDescription,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) CreateSimpleVariant(ctx context.Context, in catalog.CreateSimpleVariantInput) (catalog.CreateSimpleVariantRecord, error) {
@@ -165,7 +165,7 @@ func (s Store) CreateSimpleVariant(ctx context.Context, in catalog.CreateSimpleV
 		Status:         v.Status,
 		CreatedAt:      v.CreatedAt,
 		UpdatedAt:      v.UpdatedAt,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) DraftWithoutVariants(ctx context.Context, in catalog.DraftWithoutVariantsInput) error {
@@ -174,7 +174,7 @@ func (s Store) DraftWithoutVariants(ctx context.Context, in catalog.DraftWithout
 
 func (s Store) HasActiveVariant(ctx context.Context, in catalog.HasActiveVariantInput) (bool, error) {
 	v, err := s.q.CatalogHasActiveVariant(ctx, dbquery.CatalogHasActiveVariantParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) LockAllVariantIdentities(ctx context.Context, in catalog.LockAllVariantIdentitiesInput) ([]string, error) {
@@ -208,12 +208,12 @@ func (s Store) LockProduct(ctx context.Context, in catalog.LockProductInput) (ca
 		SnapppayCommissionType: value.Int32(v.SnapppayCommissionType),
 		SeoTitle:               v.SeoTitle,
 		SeoDescription:         v.SeoDescription,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) LockProductIdentity(ctx context.Context, in catalog.LockProductIdentityInput) (string, error) {
 	v, err := s.q.CatalogLockProductIdentity(ctx, dbquery.CatalogLockProductIdentityParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) LockVariant(ctx context.Context, in catalog.LockVariantInput) (catalog.LockVariantRecord, error) {
@@ -228,17 +228,17 @@ func (s Store) LockVariant(ctx context.Context, in catalog.LockVariantInput) (ca
 		Status:         v.Status,
 		CreatedAt:      v.CreatedAt,
 		UpdatedAt:      v.UpdatedAt,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) LockVariantMode(ctx context.Context, in catalog.LockVariantModeInput) (string, error) {
 	v, err := s.q.CatalogLockVariantMode(ctx, dbquery.CatalogLockVariantModeParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) OptionValueBelongs(ctx context.Context, in catalog.OptionValueBelongsInput) (bool, error) {
 	v, err := s.q.CatalogOptionValueBelongs(ctx, dbquery.CatalogOptionValueBelongsParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) ReadConvertedVariant(ctx context.Context, in catalog.ReadConvertedVariantInput) (catalog.ReadConvertedVariantRecord, error) {
@@ -253,7 +253,7 @@ func (s Store) ReadConvertedVariant(ctx context.Context, in catalog.ReadConverte
 		Status:         v.Status,
 		CreatedAt:      v.CreatedAt,
 		UpdatedAt:      v.UpdatedAt,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) ReadDefaultVariant(ctx context.Context, in catalog.ReadDefaultVariantInput) (catalog.ReadDefaultVariantRecord, error) {
@@ -268,22 +268,22 @@ func (s Store) ReadDefaultVariant(ctx context.Context, in catalog.ReadDefaultVar
 		Status:         v.Status,
 		CreatedAt:      v.CreatedAt,
 		UpdatedAt:      v.UpdatedAt,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) ReadOptionCounts(ctx context.Context, in catalog.ReadOptionCountsInput) (catalog.ReadOptionCountsRecord, error) {
 	v, err := s.q.CatalogReadOptionCounts(ctx, dbquery.CatalogReadOptionCountsParams(in))
-	return catalog.ReadOptionCountsRecord(v), missing(err)
+	return catalog.ReadOptionCountsRecord(v), Missing(err)
 }
 
 func (s Store) ReadSimpleConversion(ctx context.Context, in catalog.ReadSimpleConversionInput) (catalog.ReadSimpleConversionRecord, error) {
 	v, err := s.q.CatalogReadSimpleConversion(ctx, dbquery.CatalogReadSimpleConversionParams(in))
-	return catalog.ReadSimpleConversionRecord(v), missing(err)
+	return catalog.ReadSimpleConversionRecord(v), Missing(err)
 }
 
 func (s Store) ReadVariantCounts(ctx context.Context, in catalog.ReadVariantCountsInput) (catalog.ReadVariantCountsRecord, error) {
 	v, err := s.q.CatalogReadVariantCounts(ctx, dbquery.CatalogReadVariantCountsParams(in))
-	return catalog.ReadVariantCountsRecord(v), missing(err)
+	return catalog.ReadVariantCountsRecord(v), Missing(err)
 }
 
 func (s Store) RecordSimpleConversion(ctx context.Context, in catalog.RecordSimpleConversionInput) error {
@@ -292,12 +292,12 @@ func (s Store) RecordSimpleConversion(ctx context.Context, in catalog.RecordSimp
 
 func (s Store) RenameOption(ctx context.Context, in catalog.RenameOptionInput) (int64, error) {
 	v, err := s.q.CatalogRenameOption(ctx, dbquery.CatalogRenameOptionParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) RenameOptionValue(ctx context.Context, in catalog.RenameOptionValueInput) (int64, error) {
 	v, err := s.q.CatalogRenameOptionValue(ctx, dbquery.CatalogRenameOptionValueParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) SetChoicesMode(ctx context.Context, in catalog.SetChoicesModeInput) error {
@@ -327,12 +327,12 @@ func (s Store) SetSimpleMode(ctx context.Context, in catalog.SetSimpleModeInput)
 		SnapppayCommissionType: value.Int32(v.SnapppayCommissionType),
 		SeoTitle:               v.SeoTitle,
 		SeoDescription:         v.SeoDescription,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) StockWithinCapacity(ctx context.Context, in catalog.StockWithinCapacityInput) (bool, error) {
 	v, err := s.q.CatalogStockWithinCapacity(ctx, dbquery.CatalogStockWithinCapacityParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) UpdateProduct(ctx context.Context, in catalog.UpdateProductInput) (catalog.UpdateProductRecord, error) {
@@ -368,7 +368,7 @@ func (s Store) UpdateProduct(ctx context.Context, in catalog.UpdateProductInput)
 		SnapppayCommissionType: value.Int32(v.SnapppayCommissionType),
 		SeoTitle:               v.SeoTitle,
 		SeoDescription:         v.SeoDescription,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) UpdateVariant(ctx context.Context, in catalog.UpdateVariantInput) (catalog.UpdateVariantRecord, error) {
@@ -391,7 +391,7 @@ func (s Store) UpdateVariant(ctx context.Context, in catalog.UpdateVariantInput)
 		Status:         v.Status,
 		CreatedAt:      v.CreatedAt,
 		UpdatedAt:      v.UpdatedAt,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) GetProduct(ctx context.Context, in catalog.GetProductInput) (catalog.GetProductRecord, error) {
@@ -413,7 +413,7 @@ func (s Store) GetProduct(ctx context.Context, in catalog.GetProductInput) (cata
 		SnapppayCommissionType: value.Int32(v.SnapppayCommissionType),
 		SeoTitle:               v.SeoTitle,
 		SeoDescription:         v.SeoDescription,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) GetVariant(ctx context.Context, in catalog.GetVariantInput) (catalog.GetVariantRecord, error) {
@@ -428,12 +428,12 @@ func (s Store) GetVariant(ctx context.Context, in catalog.GetVariantInput) (cata
 		Status:         v.Status,
 		CreatedAt:      v.CreatedAt,
 		UpdatedAt:      v.UpdatedAt,
-	}, missing(err)
+	}, Missing(err)
 }
 
 func (s Store) GetVariantHeldStock(ctx context.Context, in catalog.GetVariantHeldStockInput) (string, error) {
 	v, err := s.q.GetVariantHeldStock(ctx, dbquery.GetVariantHeldStockParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) ListProductOptions(ctx context.Context, in catalog.ListProductOptionsInput) ([]catalog.ListProductOptionsRecord, error) {

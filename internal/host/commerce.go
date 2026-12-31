@@ -106,8 +106,7 @@ func (r *request) CancelOrder(ctx context.Context, in orders.CancelOrderInput) e
 	if err := r.Store.CancelOrder(ctx, in); err != nil {
 		return err
 	}
-	var id, provider string
-	err := r.tx.QueryRowContext(ctx, "SELECT id,provider FROM payment_attempts WHERE shop_id=$1 AND order_id=$2 ORDER BY created_at DESC,id LIMIT 1", r.scope, in.OrderID).Scan(&id, &provider)
+	id, provider, err := r.Store.CancellationAttempt(ctx, r.scope, in.OrderID)
 	if err != nil {
 		return err
 	}

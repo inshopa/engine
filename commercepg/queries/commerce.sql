@@ -152,3 +152,14 @@ UPDATE product_variants SET stock_available=stock_available-sqlc.arg(quantity) W
 
 -- name: ShopWriteUpdateShipping1 :exec
 INSERT INTO shipping_settings(shop_id,origin_province,origin_city,coverage,local_fee_irr,other_fee_irr) VALUES(sqlc.arg(shop_id),sqlc.arg(origin_province),sqlc.arg(origin_city),sqlc.arg(coverage),sqlc.arg(local_fee_irr),sqlc.arg(other_fee_irr)) ON CONFLICT(shop_id) DO UPDATE SET origin_province=EXCLUDED.origin_province,origin_city=EXCLUDED.origin_city,coverage=EXCLUDED.coverage,local_fee_irr=EXCLUDED.local_fee_irr,other_fee_irr=EXCLUDED.other_fee_irr,updated_at=now();
+
+-- name: PaymentCancellationAttempt :one
+SELECT id,provider FROM payment_attempts
+WHERE shop_id=sqlc.arg(shop_id) AND order_id=sqlc.arg(order_id)
+ORDER BY created_at DESC,id DESC LIMIT 1;
+
+-- name: PaymentBuyerRefreshAttempt :one
+SELECT a.id FROM orders o JOIN payment_attempts a ON (o.shop_id,o.id)=(a.shop_id,a.order_id)
+WHERE o.shop_id=sqlc.arg(shop_id) AND o.buyer_user_id=sqlc.arg(buyer_id) AND o.id=sqlc.arg(order_id)
+AND a.status IN ('pending','unknown')
+ORDER BY a.created_at DESC,a.id DESC LIMIT 1;

@@ -26,12 +26,12 @@ func (s Store) ReleaseReservation(ctx context.Context, in inventory.ReleaseReser
 
 func (s Store) ReleaseVariantStock(ctx context.Context, in inventory.ReleaseVariantStockInput) (int64, error) {
 	v, err := s.q.CommerceReleaseVariantStock(ctx, dbquery.CommerceReleaseVariantStockParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) ReserveVariantStock(ctx context.Context, in inventory.ReserveVariantStockInput) (int64, error) {
 	v, err := s.q.CommerceReserveVariantStock(ctx, dbquery.CommerceReserveVariantStockParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) LockReacquisitionItems(ctx context.Context, in inventory.LockReacquisitionItemsInput) ([]inventory.LockReacquisitionItemsRecord, error) {
@@ -48,7 +48,7 @@ func (s Store) LockReacquisitionItems(ctx context.Context, in inventory.LockReac
 
 func (s Store) ReacquireVariantStock(ctx context.Context, in inventory.ReacquireVariantStockInput) (int64, error) {
 	v, err := s.q.PaymentReacquireVariantStock(ctx, dbquery.PaymentReacquireVariantStockParams(in))
-	return v, missing(err)
+	return v, Missing(err)
 }
 
 func (s Store) SetEpisode(ctx context.Context, r inventory.Rule) error {
