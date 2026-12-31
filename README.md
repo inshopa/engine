@@ -74,6 +74,18 @@ Use `worker` for a separate process with the same configuration.
   Keep Engine calls on the server. Check shop staff permissions before
   calling management functions. Never forward arbitrary browser JSON or paths.
 
+### Shop limits in the local source
+
+Under `shops.<id>` in `engine.json`, for example, set
+
+```json
+{ "limits": { "products": null, "imagesPerProduct": 6, "storageBytes": 104857600 } }
+```
+
+Omit `products` for 500 or set a positive integer. Explicit `null` removes the shop-wide product ceiling. A single batch is still limited to 500. The default image count is 10 per product. The byte budget defaults to zero (unlimited). It counts catalog media and files accepted through `store.storage.upload` for this shop. Unrelated files written directly to the bucket are outside this calculation. The dashboard reads these values from Engine. Zero in its usage response denotes an unlimited product or storage allowance. Cloud plan limits are independent.
+
+This configuration requires an image built from this source. Do not copy new fields into the published 0.4.0 config.
+
 ## Optional commerce events
 
 Requires the current Engine source with the shared events table in `001_initial.sql`
@@ -237,6 +249,8 @@ second managed catalog or change the destination during pending payments.
 
 ### Upgrade an existing Compose installation
 
+**Local source after 0.4.0.** The server operator checks the upgrade path for the entire instance. The CLI checks release identity, compatibility and database status before replacing `.env` or stopping Engine. A missing release identity, a different baseline or a configuration generation change requires manual review. Do not run a direct upgrade from the earlier schema into this pre-launch baseline. All shops on the same instance share the interruption. After restart the owner can retest the dashboard connection to refresh the version.
+
 Use the official Compose project with its local PostgreSQL, storage and
 embedded worker. In the existing store directory, run `npx create-inshopa upgrade`
 with installer 0.3.1 or later. Older installers interpret `upgrade` as a
@@ -288,7 +302,27 @@ engine migrate status
 
 Status exits nonzero on pending or changed history. Dry-run rolls the installation back. Repeated apply against the same baseline preserves existing data. Stop on any mismatch. Keep the existing installation with its matching binary until a separate transition has been planned.
 
+### Upgrade a Go application
+
+In the directory containing `go.mod`, check `go list -m -versions inshopa.ir/engine`. Replace `vX.Y.Z` with a published, retrievable module tag whose requirements you reviewed. An image version does not prove a Go tag exists.
+
+```sh
+go get inshopa.ir/engine@vX.Y.Z
+go mod tidy
+go test ./...
+```
+
+Review dependency and schema changes, test the host adapters against a disposable database, then rebuild and deploy your own application. The dashboard can only read the connected runtime. It cannot inspect private module files or unpaired applications.
+
+## Release identity
+
+For a release image, pass `--build-arg ENGINE_VERSION=X.Y.Z` to the Docker build with the same numeric version as the image tag. Check the image with `docker run --rm --network=none IMAGE release`. For a running standard service, use `docker compose exec -T engine /engine release`. The signed dashboard manifest reports the same runtime. A development build without a release version cannot trigger an update notice.
+
+Both schema inputs and the operator configuration generation determine compatibility. Bump that generation in `internal/database/database.go` when SDK, credentials or Compose changes require manual preparation. Use the same tested image in the installer template. The panel only advertises a verified image and installer pair. It never starts updates.
+
 ## Payment configuration
+
+A custom endpoint has its own gateway identifier. Engine records `custom` for a live integration and `custom_sandbox` when `sandbox` is true. Keep the provider ID distinct from built-in gateway identifiers. A DigiPay ticket is for redirection. Verified tracking identifies the charge used by the delivery worker.
 
 Configure each provider under `shops.<id>.gateways` using
 [the Go fields](internal/host/gateway.go). Omitted providers are disabled.

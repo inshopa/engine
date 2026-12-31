@@ -27,7 +27,10 @@ func main() {
 }
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: engine migrate | shops [list | info ID | create --name NAME] | dashboard pair|status|revoke --shop ID | serve | worker")
+		return errors.New("usage: engine release | migrate | shops [list | info ID | create --name NAME] | dashboard pair|status|revoke --shop ID | serve | worker")
+	}
+	if len(args) == 1 && args[0] == "release" {
+		return json.NewEncoder(os.Stdout).Encode(host.Runtime())
 	}
 	dsn := os.Getenv("ENGINE_DATABASE_URL")
 	if dsn == "" {

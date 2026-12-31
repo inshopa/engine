@@ -93,3 +93,9 @@ UPDATE order_support_workflows SET resolved_at=COALESCE(resolved_at,now()) WHERE
 
 -- name: RefundShopDetail :one
 SELECT rr.id,rr.shop_id,rr.order_id,rr.payment_attempt_id,pa.provider,pa.provider_mode,rr.kind,rr.requested_amount_irr,rr.approved_amount_irr,rr.returned_amount_irr,rr.reason,rr.seller_response,rr.status,wf.submitted_at,wf.response_due_at,wf.escalation_due_at,wf.responded_at,wf.response_overdue_at,wf.escalated_at,wf.resolved_at FROM refund_requests rr JOIN payment_attempts pa ON pa.id=rr.payment_attempt_id JOIN order_support_workflows wf ON wf.refund_request_id=rr.id WHERE rr.id=sqlc.arg(refund_id) AND rr.shop_id=sqlc.arg(shop_id);
+
+-- name: MarkRefundOverdue :exec
+UPDATE order_support_workflows
+SET response_overdue_at=now()
+WHERE shop_id=sqlc.arg(shop_id) AND id=sqlc.arg(workflow_id)
+ AND responded_at IS NULL AND resolved_at IS NULL AND response_overdue_at IS NULL AND response_due_at<=now();

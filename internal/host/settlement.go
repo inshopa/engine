@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"database/sql"
+	"inshopa.ir/engine/commercepg"
 	"time"
 
 	"inshopa.ir/engine/core"
@@ -39,8 +40,10 @@ func (r *request) Reacquire(ctx context.Context, order string) (bool, error) {
 func (r *request) Paid(ctx context.Context, _ string, shop, order, _ string) error {
 	return r.record(ctx, shop, events.Paid, order, order)
 }
-func (r *request) Delivered(ctx context.Context, shop, order, _ string) error {
-	return r.record(ctx, shop, events.Delivered, order, order)
+func (r *request) Delivered(ctx context.Context, shop, order, aid string) error {
+	return r.record(ctx, shop, events.Delivered, order, order, commercepg.OnDigiDelivery(ctx, r.tx, shop, order, aid, func(now time.Time) error {
+		return r.exec(`INSERT INTO jobs(shop,id,kind,payload) VALUES ($1,'digipay_deliver-'||$2,'digipay_deliver',jsonb_build_object('key',$2::text,'date',$3::bigint))`, r.shop, aid, now.UnixMilli())
+	}))
 }
 func (r *request) Resolution(context.Context, string, string) error              { return nil }
 func (r *request) Verified(context.Context, string, string, string, int64) error { return nil }

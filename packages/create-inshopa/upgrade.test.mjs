@@ -37,6 +37,11 @@ const image = process.env.INSHOPA_ENGINE_IMAGE || pin?.[1] || process.env.OLD;
 const stage = args[0] === "up" ? args.at(-1) : args[0];
 fs.appendFileSync("calls", stage + " " + image + "\\n");
 if (stage === process.env.FAIL) process.exit(1);
+if (stage === "exec" && args.join(" ") !== "exec -T engine /engine release") process.exit(1);
+if (stage === "exec" || stage === "run" && args.at(-1) === "release") {
+ console.log(JSON.stringify({version:image.split(":").at(-1),compatibility:(stage==="exec" && process.env.MISMATCH ? "b":"a").repeat(64)}));
+}
+if (stage==="run" && args.at(-1)==="status" && process.env.BAD_DB) process.exit(1);
 if (stage === "config") console.log(JSON.stringify({ services: {
   engine: {image, command: ["serve"], ports: [{target: 8080, host_ip: "127.0.0.1", published: "8080"}]},
   migrate: {image, command: ["migrate"]}, postgres: {}, storage: {}
@@ -49,7 +54,8 @@ if (stage === "ps") console.log("postgres db\\nstorage files\\nengine " + proces
   return {
     dir,
     exec,
-    run: (settings) => exec(dir, "upgrade", { NODE_OPTIONS: "--require=" + join(root, "health.cjs"), ...settings }),
+    run: (settings) =>
+      exec(dir, "upgrade", { NODE_OPTIONS: "--require=" + join(root, "health.cjs"), ...settings }),
     read: (file) => readFileSync(join(dir, file), "utf8"),
     write: (file, value) => writeFileSync(join(dir, file), value),
   };
@@ -83,7 +89,15 @@ test("upgrades the existing store, preserving credentials and unrelated settings
       .trim()
       .split("\n")
       .filter((line) => !/^(config|ps) /.test(line)),
-    ["pull", "stop", "migrate", "engine"].map((stage) => stage + " " + target),
+    [
+      "pull " + target,
+      "exec " + old,
+      "run " + target,
+      "run " + target,
+      "stop " + target,
+      "migrate " + target,
+      "engine " + target,
+    ],
   );
 });
 
@@ -119,4 +133,15 @@ test("refuses a downgrade, duplicate pins, shell overrides and the wrong directo
   assert.doesNotMatch(p.read("calls"), /^(pull|stop) /m);
   assert.notEqual(p.exec(join(p.dir, ".."), "upgrade").status, 0);
   assert.equal(existsSync(join(p.dir, "../upgrade")), false);
+});
+
+test("rejects incompatible history, unversioned binaries and changes needing manual setup before disruption", (t) => {
+  for (const settings of [{ MISMATCH: "1" }, { FAIL: "exec" }, { BAD_DB: "1" }]) {
+    const p = project(t);
+    const original = "INSHOPA_ENGINE_IMAGE=" + old + "\n";
+    p.write(".env", original);
+    assert.notEqual(p.run(settings).status, 0);
+    assert.equal(p.read(".env"), original);
+    assert.doesNotMatch(p.read("calls"), /^(stop|migrate|engine) /m);
+  }
 });

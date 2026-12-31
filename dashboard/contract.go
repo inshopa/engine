@@ -75,7 +75,13 @@ type Readiness struct {
 
 func (v Readiness) Ready() bool { return v.Products && v.Shipping && len(v.Methods) > 0 }
 
+type Runtime struct {
+	Version       string `json:"version"`
+	Compatibility string `json:"compatibility"`
+}
+
 type Manifest struct {
+	Runtime        *Runtime   `json:"runtime,omitempty"`
 	BuyerProvider  string     `json:"buyerProvider,omitempty"`
 	GoogleCallback string     `json:"googleCallback,omitempty"`
 	Ready          *Readiness `json:"ready,omitempty"`

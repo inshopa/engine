@@ -35,7 +35,8 @@ async function envUpdate(target) {
   const pins = lines.filter((line) => /^\s*(?:export\s+)?INSHOPA_ENGINE_IMAGE\s*=/.test(line));
   if (pins.length > 1) throw new Error("در .env فقط یک INSHOPA_ENGINE_IMAGE تعریف کن.");
   const newline = text.includes("\r\n") ? "\r\n" : "\n";
-  if (!pins.length) return text + (text && !text.endsWith("\n") ? newline : "") + pin + "=" + target + newline;
+  if (!pins.length)
+    return text + (text && !text.endsWith("\n") ? newline : "") + pin + "=" + target + newline;
   const match = pins[0].match(
     /^(\s*(?:export\s+)?INSHOPA_ENGINE_IMAGE\s*=\s*)(["']?)([^"'\s#]+)\2(\s*(?:#.*)?\r?)$/,
   );
@@ -128,6 +129,26 @@ export async function upgrade() {
       throw new Error("فایل Compose باید نسخهٔ هر دو سرویس را از INSHOPA_ENGINE_IMAGE بخواند.");
     console.log(`دریافت ${target}`);
     compose(["pull", "engine", "migrate"], { image: target });
+    // Check the actual running binary and the pulled image while the
+    // old service and its .env are still intact. Old binaries fail closed.
+    try {
+      const probe = (image, running) => {
+        const args = running
+          ? ["exec", "-T", "engine", "/engine", "release"]
+          : ["run", "--rm", "--no-deps", "-T", "migrate", "release"];
+        const info = JSON.parse(compose(args, { image, capture: true }));
+        if (info.version !== image.split(":").at(-1) || !/^[a-f0-9]{64}$/.test(info.compatibility))
+          throw new Error();
+        return info.compatibility;
+      };
+      const previous = services.get("engine") || current.image;
+      if (probe(previous, services.has("engine")) !== probe(target, false)) throw new Error();
+      compose(["run", "--rm", "--no-deps", "-T", "migrate", "migrate", "status"], { image: target });
+    } catch {
+      throw new Error(
+        "سازگاری نسخه و پایگاه داده تأیید نشد. سرویس متوقف نشده و فایل .env تغییر نکرده است. راهنمای ارتقای دستی را بررسی کنید.",
+      );
+    }
     if ((await envUpdate(target)) !== content)
       throw new Error("فایل .env هنگام دریافت ایمیج تغییر کرد. دوباره اجرا کن.");
     await rename(tmp, ".env");
@@ -142,9 +163,12 @@ export async function upgrade() {
   try {
     compose(["up", "--no-deps", "--force-recreate", "--exit-code-from", "migrate", "migrate"]);
   } catch (error) {
-    throw new Error("اجرای migration ناموفق بود. Engine متوقف است. خطا را بررسی کن و دوباره upgrade را اجرا کن.", {
-      cause: error,
-    });
+    throw new Error(
+      "اجرای migration ناموفق بود. Engine متوقف است. خطا را بررسی کن و دوباره upgrade را اجرا کن.",
+      {
+        cause: error,
+      },
+    );
   }
   compose(["up", "-d", "--no-deps", "engine"]);
   if (!(await ready(selected.port))) {

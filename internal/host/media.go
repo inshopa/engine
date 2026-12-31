@@ -44,7 +44,7 @@ func (r *request) prepareImage() (any, error) {
 				return e
 			}
 		}
-		err := media.Prepare(r.Context(), r.Store, media.Product{Shop: r.scope, ID: product, MaxImages: dashboard.MaxImages}, media.Ticket{ID: uid, TokenHash: digest(token), Expires: expires}, nil)
+		err := media.Prepare(r.Context(), r.Store, media.Product{Shop: r.scope, ID: product, MaxImages: r.config.Limits.Images}, media.Ticket{ID: uid, TokenHash: digest(token), Expires: expires}, nil)
 		if err == media.Limit {
 			return problem(409, "IMAGE_LIMIT_REACHED", "")
 		}
@@ -101,6 +101,9 @@ func (s *Server) uploadImage(w http.ResponseWriter, req *http.Request) {
 		if !media.Pending(locked.Status, locked.ExpiresAt, time.Now()) {
 			return conflict
 		}
+		if err := r.reserveSpace(ctx, shop, int64(len(data))); err != nil {
+			return err
+		}
 		v := func(s string) sql.NullString { return sql.NullString{String: s, Valid: true} }
 		if e := r.MediaCreateS3Object(ctx, pg.MediaCreateS3ObjectParams{MediaID: mid, ShopID: shop, Bucket: v(o.bucket), ObjectKey: v(key), Sha256: v(hash), Width: int32(width), Height: int32(height), SizeBytes: int64(len(data))}); e != nil {
 			return e
@@ -136,7 +139,7 @@ func (r *request) attachImage() (any, error) {
 		if err := r.lockProduct(); err != nil {
 			return err
 		}
-		v, err := media.Attach(r.Context(), r.Store, media.Product{Shop: r.scope, ID: product, MaxImages: dashboard.MaxImages}, b.Upload, time.Now, uuid)
+		v, err := media.Attach(r.Context(), r.Store, media.Product{Shop: r.scope, ID: product, MaxImages: r.config.Limits.Images}, b.Upload, time.Now, uuid)
 		switch err {
 		case media.Missing:
 			return sql.ErrNoRows

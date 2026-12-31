@@ -44,7 +44,7 @@ type Catalog[P any, T CatalogWriter] struct {
 	ProductOwner func(*http.Request) (P, error)
 	Owner        func(P) string
 	Authorized   func(P) core.Within[T]
-	Limit        func() int
+	Limit        func(P) int
 	Images       func(context.Context, string, string) ([]ProductImage, error)
 	NewID        func() string
 }
@@ -181,7 +181,7 @@ func (s Catalog[P, T]) bulkCreateProducts(w http.ResponseWriter, r *http.Request
 	if !s.Decode(w, r, &in) {
 		return
 	}
-	if len(in.Products) == 0 || len(in.Products) > s.Limit() {
+	if len(in.Products) == 0 || len(in.Products) > 500 || s.Limit(p) > 0 && len(in.Products) > s.Limit(p) {
 		s.Fail(w, r, s.Error(422, "INVALID_PRODUCT", "errors.invalid_product"))
 		return
 	}
@@ -467,7 +467,7 @@ func (s Catalog[P, T]) writeOwnerProducts(w http.ResponseWriter, r *http.Request
 }
 func (s Catalog[P, T]) createCatalogProducts(r *http.Request, p P, items []newProductInput) (Product, Variant, error) {
 	v, err := core.Run(r.Context(), s.Authorized(p), func(ctx context.Context, x T) (catalog.Created, error) {
-		return catalog.Create(ctx, x, r.PathValue("shopId"), s.Owner(p), s.Limit(), items)
+		return catalog.Create(ctx, x, r.PathValue("shopId"), s.Owner(p), s.Limit(p), items)
 	})
 	return v.Product, v.Variant, err
 }

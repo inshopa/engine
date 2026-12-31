@@ -84,7 +84,7 @@ func (s *Server) management(mux *http.ServeMux) {
 	}
 	catalogAPI := management.Catalog[*request, *request]{
 		HTTP: management.HTTP{Decode: decode, Fail: fail, JSON: send, Error: problem}, Read: commercepg.New(s.DB), ShopActor: actor, ProductOwner: product,
-		Owner: func(r *request) string { return r.scope }, NewID: uuid, Limit: func() int { return 500 }, Images: s.images,
+		Owner: func(r *request) string { return r.scope }, NewID: uuid, Limit: func(r *request) int { return r.config.Limits.Products }, Images: s.images,
 		Authorized: func(r *request) core.Within[*request] {
 			return func(ctx context.Context, fn func(*request) error) error {
 				return r.atomic(func() error {
@@ -299,8 +299,8 @@ func problemMessage(status int) string {
 func (r *request) refundTotal(ctx context.Context, attempt string) (int64, error) {
 	var used int64
 	err := r.tx.QueryRowContext(ctx, `SELECT
- COALESCE((SELECT sum(amount_irr) FROM refund_outcomes WHERE payment_attempt_id=c.attempt_id),0) +
- COALESCE((SELECT sum(amount) FROM refunds f WHERE f.shop_id=c.shop_id AND f.charge=c.id AND f.status!='failed'),0)
+ COALESCE((SELECT sum(amount_irr) FROM settled_refunds WHERE payment_attempt_id=c.attempt_id),0) +
+ COALESCE((SELECT sum(amount) FROM refunds f WHERE f.shop_id=c.shop_id AND f.charge=c.id AND f.status IN ('new','unknown','manual')),0)
  FROM verified_charges c WHERE c.shop_id=shop_uuid($1) AND c.attempt_id=$2`, r.shop, attempt).Scan(&used)
 	return used, err
 }
@@ -319,6 +319,9 @@ func (r *request) IsFullyRefunded(ctx context.Context, in orders.IsFullyRefunded
 	used, err := r.refundTotal(ctx, in.AttemptID)
 	return used >= charge, err
 }
-func (r *request) Deadline(ctx context.Context, id string, due time.Time) error {
+func (r *request) Deadline(ctx context.Context, shop, id string, due time.Time) error {
+	if shop != r.scope {
+		return unauthorized
+	}
 	return r.enqueue("refund-deadline", id, due)
 }

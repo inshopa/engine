@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"inshopa.ir/engine/providers/digipay"
 	"io"
 	"log"
 	"net/http"
@@ -30,7 +31,41 @@ type Config struct {
 	Shops     map[string]Shop
 	Storage   Storage
 }
+
+// Zero selects the default product and image counts or no byte quota.
+type Limits struct {
+	unlimitedProducts bool
+	Products          int   `json:"products"`
+	Images            int   `json:"imagesPerProduct"`
+	Storage           int64 `json:"storageBytes"`
+}
+
+// An explicit null disables the product quota. An omitted key retains
+// the default. Keep strict decoding even inside this custom decoder.
+func (l *Limits) UnmarshalJSON(raw []byte) error {
+	defaultProducts := 500
+	v := struct {
+		Products *int  `json:"products"`
+		Images   int   `json:"imagesPerProduct"`
+		Storage  int64 `json:"storageBytes"`
+	}{Products: &defaultProducts}
+	d := json.NewDecoder(strings.NewReader(string(raw)))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&v); err != nil {
+		return err
+	}
+	*l = Limits{Images: v.Images, Storage: v.Storage, unlimitedProducts: v.Products == nil}
+	if v.Products != nil {
+		l.Products = *v.Products
+		if l.Products < 1 {
+			return errors.New("limits.products must be positive or null")
+		}
+	}
+	return nil
+}
+
 type Shop struct {
+	Limits           Limits `json:"limits"`
 	Events           EventDestination
 	BuyerAuth        string
 	BuyerEndpoint    string
@@ -48,6 +83,7 @@ type Shop struct {
 	SMSTemplate      int
 }
 type Server struct {
+	digi    digipay.Client
 	DB      *sql.DB
 	Config  Config
 	storage *objects
@@ -94,6 +130,16 @@ func New(db *sql.DB, c Config) (*Server, error) {
 			return nil, fmt.Errorf("each shop requires a unique key of at least 32 bytes")
 		}
 		seen[shop.Key] = true
+		if shop.Limits.Products < 0 || shop.Limits.Products > 2147483647 || shop.Limits.Images > 2147483647 || shop.Limits.Images < 0 || shop.Limits.Storage < 0 || shop.Limits.Storage > 1<<53-1 {
+			return nil, fmt.Errorf("shops.%s.limits: invalid product, image or storage limit", name)
+		}
+		if shop.Limits.Products == 0 && !shop.Limits.unlimitedProducts {
+			shop.Limits.Products = 500
+		}
+		if shop.Limits.Images == 0 {
+			shop.Limits.Images = dashboard.MaxImages
+		}
+		c.Shops[name] = shop
 		if d := shop.Events; d != (EventDestination{}) {
 			if !trusted(d.Endpoint) || len(d.Secret) < 32 || seen[d.Secret] {
 				return nil, fmt.Errorf("shops.%s.events requires a trusted endpoint and a separate secret of at least 32 bytes", name)

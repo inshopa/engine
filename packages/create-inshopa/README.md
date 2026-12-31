@@ -18,6 +18,8 @@ for shipping, sign-in and payment provider settings.
 
 ## Upgrade
 
+**Local source after 0.4.0.** The server operator checks the upgrade path for the entire instance. The CLI checks release identity, compatibility and database status before replacing `.env` or stopping Engine. A missing release identity, a different baseline or a configuration generation change requires manual review. Do not run a direct upgrade from the earlier schema into this pre-launch baseline. All shops on the same instance share the interruption. After restart the owner can retest the dashboard connection to refresh the version.
+
 From the existing Compose directory, run `npx create-inshopa upgrade` with
 installer 0.3.1 or newer. Older installers create a directory named `upgrade`.
 Use `npm view create-inshopa@latest version` to check before running

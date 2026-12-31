@@ -122,11 +122,24 @@ func TestEventOutbox(t *testing.T) {
 		t.Fatal("delivery count", effects.Load(), calls.Load())
 	}
 
-	delivered := func() error { return r.Delivered(ctx, sid, order, "") }
+	// This fixture has no order or payment. Exercise outbox subscriber
+	// rollback and replay here. TestDigiRecovery covers a real fulfillment.
+	abort := errors.New("subscriber failed")
+	if err := r.atomic(func() error { return r.record(ctx, sid, events.Delivered, order, order, func() error { return abort }) }); !errors.Is(err, abort) {
+		t.Fatal(err)
+	}
+	empty(shop, d)
+	subscribers := 0
+	delivered := func() error {
+		return r.record(ctx, sid, events.Delivered, order, order, func() error { subscribers++; return nil })
+	}
 	for range 2 {
 		if err := r.atomic(delivered); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if subscribers != 1 {
+		t.Fatal("duplicate delivery subscriber")
 	}
 	if err := s.deliverEvent(ctx, shop, d); err == nil {
 		t.Fatal("wrong acknowledgement accepted")

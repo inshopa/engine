@@ -109,3 +109,60 @@ func TestIndependentMediaLifecycle(t *testing.T) {
 		t.Fatal(retired)
 	}
 }
+
+func TestPaymentExecution(t *testing.T) {
+	for _, split := range []bool{false, true} {
+		calls, claims := 0, 0
+		var stage string
+		w := payments.PaymentWork{
+			Status: "initiating",
+			Claim:  func() (bool, error) { claims++; return claims == 1, nil },
+			Start:  func() (bool, error) { calls++; return false, context.DeadlineExceeded },
+		}
+		poll := func(op string) (bool, error) { stage = op; return true, nil }
+		if !split {
+			w.Reconcile = poll
+		}
+		if _, err := payments.RunPayment(w); err != context.DeadlineExceeded {
+			t.Fatal("lost start error", err)
+		}
+		if done, e := payments.RunPayment(w); e != nil || !done || calls != 1 {
+			t.Fatal("stale worker resubmitted")
+		}
+		w.Status = "unknown"
+		if _, e := payments.RunPayment(w); e != nil || claims != 2 || calls != 1 || stage != "" {
+			t.Fatal("ambiguous request replay")
+		}
+		if split {
+			w.Start = nil
+			w.Claim = nil
+			w.Reconcile = poll
+		}
+		if done, _ := payments.RunPayment(w); done == split {
+			t.Fatal("lost callback recovery")
+		}
+		w.CanInquire = true
+		if done, e := payments.RunPayment(w); e != nil || !done || stage != "inquiry" {
+			t.Fatal("missing inquiry")
+		}
+		w.Status = "pending"
+		w.HasCallback = true
+		if done, e := payments.RunPayment(w); e != nil || !done || stage != "verify" {
+			t.Fatal("missing verify")
+		}
+		stage = ""
+		w.Status = "failed"
+		if done, err := payments.RunPayment(w); err != nil || !done || stage != "" {
+			t.Fatal("failed without reference")
+		}
+		w.BoundReference = true
+		if done, err := payments.RunPayment(w); err != nil || !done || stage != "inquiry" || calls != 1 {
+			t.Fatal("late reference must be inspected without initiation")
+		}
+		stage = ""
+		w.Status = "verified"
+		if done, e := payments.RunPayment(w); e != nil || !done || stage != "" || calls != 1 {
+			t.Fatal("duplicate verified payment")
+		}
+	}
+}

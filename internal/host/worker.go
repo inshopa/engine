@@ -5,11 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"inshopa.ir/engine/commercepg"
+	"inshopa.ir/engine/providers/reconcile"
 	"log"
 	"maps"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -100,10 +101,14 @@ func (r *request) process(kind, key string) {
 	done := false
 	switch kind {
 	case "refund-deadline":
-		_, err := r.DB.ExecContext(ctx, `UPDATE order_support_workflows SET response_overdue_at=response_due_at WHERE shop_id=shop_uuid($1) AND id=$2 AND responded_at IS NULL AND response_overdue_at IS NULL AND response_due_at <= now()`, r.shop, key)
-		done = err == nil
+		var scope string
+		if err := r.DB.QueryRowContext(ctx, "SELECT commerce_id FROM shops WHERE id=$1", r.shop).Scan(&scope); err == nil {
+			done = commercepg.New(r.DB).MarkRefundOverdue(ctx, scope, key) == nil
+		}
 	case "expire":
 		done = r.expire(key) == nil
+	case "digipay_deliver":
+		done = r.deliverDigi(key)
 	case "payment":
 		done = r.pay(key)
 	case "refund":
@@ -121,8 +126,8 @@ func (r *request) load(key string) (operation, string, error) {
 	a := operation{Attempt: key, Shop: r.shop}
 	var raw, details []byte
 	var status, fingerprint string
-	e := r.DB.QueryRowContext(r.Context(), `SELECT a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),o.total_irr,o.quote_snapshot,a.details,g.fingerprint,a.callback_url
- FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &raw, &details, &fingerprint, &a.Callback)
+	e := r.DB.QueryRowContext(r.Context(), `SELECT a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),o.total_irr,o.quote_snapshot,a.details,g.fingerprint,a.callback_url,coalesce(a.bank_order_id,0)
+ FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &raw, &details, &fingerprint, &a.Callback, &a.BankOrder)
 	if e != nil {
 		return a, status, e
 	}
@@ -146,9 +151,14 @@ func (r *request) load(key string) (operation, string, error) {
 		return a, status, invalid
 	}
 	a.Return = d.Return
-	n, _ := strconv.ParseUint(digest(key)[:14], 16, 64)
-	a.BankOrder = int64(n) + 1
 	return a, status, nil
+}
+func (a operation) work(status string, g Gateway) payments.PaymentWork {
+	canInquire := g.Inquiry
+	if g.Endpoint == "" {
+		canInquire = status != "unknown" && payments.CanPoll(a.Provider, a.Reference != "", a.Return.Get("SaleReferenceId") != "")
+	}
+	return payments.PaymentWork{Status: status, HasCallback: len(a.Return) > 0, BoundReference: a.Reference != "", CanInquire: canInquire}
 }
 func (r *request) pay(key string) bool {
 	ctx := r.Context()
@@ -156,35 +166,33 @@ func (r *request) pay(key string) bool {
 	if e != nil {
 		return false
 	}
-	if status == "verified" || status == "failed" {
+	g := r.config.Gateways[a.Provider]
+	work := a.work(status, g)
+	if status == "pending" && (a.Provider == "bale" || a.Provider == "saman") {
 		return true
 	}
-	g, ok := r.config.Gateways[a.Provider]
-	if !ok {
-		return false
+	run := func(operation string) (bool, error) {
+		a.Operation = operation
+		return r.executePayment(key, status, g, a), nil
 	}
-	canInquire := g.Inquiry
-	if g.Endpoint == "" {
-		canInquire = status != "unknown" && payments.CanPoll(a.Provider, a.Reference != "", false)
-	}
-	a.Operation = payments.NextWork("payment", status, canInquire, len(a.Return) > 0)
-	switch a.Operation {
-	case "stop":
-		return true
-	case "wait":
-		return a.Provider == "bale" || a.Provider == "saman"
-	case "start":
+	work.Claim = func() (bool, error) {
 		res, e := r.DB.ExecContext(ctx, `UPDATE engine.payment_attempts a SET status='unknown' FROM engine.orders o WHERE a.shop_id=shop_uuid($1) AND a.id=$2 AND a.status='initiating'
  AND (o.shop_id,o.id)=(a.shop_id,a.order_id) AND o.status='pending' AND o.expires_at>now()`, r.shop, key)
 		if e != nil {
-			return false
+			return false, e
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return true
-		}
+		count, e := res.RowsAffected()
+		return count == 1, e
 	}
+	work.Start = func() (bool, error) { return run("start") }
+	work.Reconcile = run
+	done, err := payments.RunPayment(work)
+	return err == nil && done
+}
+func (r *request) executePayment(key, status string, g Gateway, a operation) bool {
+	ctx := r.Context()
 	a.OperationID = key
-	v, e := g.call(ctx, a)
+	v, e := g.call(ctx, a, r.digi)
 	if e != nil {
 		return false
 	}
@@ -197,7 +205,9 @@ func (r *request) pay(key string) bool {
 			return false
 		}
 		info, _ := json.Marshal(object{"url": v.URL, "form": v.Form})
-		_, e = r.DB.ExecContext(ctx, `UPDATE engine.payment_attempts SET status='pending',provider_reference=nullif($3,''),details=details || $4::jsonb WHERE shop_id=shop_uuid($1) AND id=$2 AND status='unknown'`, r.shop, key, v.Reference, string(info))
+		_, e = r.DB.ExecContext(ctx, `UPDATE engine.payment_attempts SET status='pending',provider_reference=CASE WHEN provider_mode='digipay' THEN NULL ELSE nullif($3,'') END,
+ digipay_ticket=CASE WHEN provider_mode='digipay' THEN nullif($3,'') END,
+ redirect_url=CASE WHEN provider IN ('digipay','torobpay','snapppay') THEN nullif($4::jsonb->>'url','') END,details=details || $4::jsonb WHERE shop_id=shop_uuid($1) AND id=$2 AND status='unknown'`, r.shop, key, v.Reference, string(info))
 		if e != nil {
 			return false
 		}
@@ -236,7 +246,8 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 		respond(w, nil, invalid)
 		return
 	}
-	if status == "verified" || status == "failed" {
+	late := a.work(status, r.config.Gateways[a.Provider]).CanRecheck()
+	if status == "verified" || (status == "failed" && !late) {
 		respond(w, object{"status": status, "attempt": key}, nil)
 		return
 	}
@@ -250,17 +261,26 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
+	if a.Provider == "digipay" && r.config.Gateways[a.Provider].Endpoint == "" {
+		if _, valid := reconcile.DigiTracking(req.Form, key, a.Amount); !valid {
+			respond(w, nil, invalid)
+			return
+		}
+	}
 	if a.Provider == "zibal" && r.config.Gateways[a.Provider].Endpoint == "" {
 		if e = r.zibalReference(a, status, req.Form, false); e != nil {
 			respond(w, nil, e)
 			return
 		}
-	} else if status != "pending" {
+	} else if status != "pending" && !late {
 		respond(w, nil, conflict)
 		return
 	}
 	data, _ := json.Marshal(req.Form)
 	e = r.atomic(func() error {
+		if late {
+			return r.wakePayment(key)
+		}
 		if e := r.exec(`UPDATE engine.payment_attempts SET details=jsonb_set(details,'{return}',$3::jsonb) WHERE shop_id=shop_uuid($1) AND id=$2 AND status='pending'`, shop, key, string(data)); e != nil {
 			return e
 		}
@@ -360,7 +380,7 @@ func (r *request) admin(action string) (any, error) {
 			return nil, invalid
 		}
 		err := r.atomic(func() error {
-			return r.exec("UPDATE engine.refunds SET status=$3 WHERE shop=$1 AND id=$2 AND status IN ('manual',$3)", r.shop, in.Key, in.Outcome)
+			return r.exec("UPDATE engine.refunds SET status=$3,settled_at=CASE WHEN $3='success' THEN coalesce(settled_at,now()) END WHERE shop=$1 AND id=$2 AND status IN ('manual',$3)", r.shop, in.Key, in.Outcome)
 		})
 		return object{"status": in.Outcome}, err
 	}
@@ -394,7 +414,7 @@ func (r *request) admin(action string) (any, error) {
 		if used, e = r.refundTotal(ctx, attempt); e != nil {
 			return e
 		}
-		if in.Amount > limit-used {
+		if !payments.FitsRefund(limit, used, in.Amount) {
 			return conflict
 		}
 		gateway := r.config.Gateways[provider]
@@ -489,6 +509,23 @@ func (r *request) refund(key string) bool {
 	if e != nil || !payments.Final(v.Outcome) {
 		return false
 	}
-	_, e = r.DB.ExecContext(ctx, "UPDATE engine.refunds SET status=$3 WHERE shop=$1 AND id=$2 AND status='unknown'", r.shop, key, v.Outcome)
+	_, e = r.DB.ExecContext(ctx, "UPDATE engine.refunds SET status=$3,settled_at=CASE WHEN $3='success' THEN coalesce(settled_at,now()) END WHERE shop=$1 AND id=$2 AND status='unknown'", r.shop, key, v.Outcome)
 	return e == nil
+}
+
+func (r *request) deliverDigi(key string) bool {
+	a, status, err := r.load(key)
+	if err != nil || status != "verified" || a.Provider != "digipay" {
+		return false
+	}
+	g := r.config.Gateways[a.Provider]
+	if g.Endpoint != "" {
+		return false
+	}
+	var date int64
+	if err := r.DB.QueryRowContext(r.Context(), "SELECT (payload->>'date')::bigint FROM jobs WHERE shop=$1 AND id=$2", r.shop, "digipay_deliver-"+key).Scan(&date); err != nil {
+		return false
+	}
+	rows, err := commercepg.New(r.DB).Items(r.Context(), a.Order)
+	return err == nil && reconcile.DeliverDigi(r.Context(), r.digi, g.Digi, a.Order, a.Reference, date, rows) == nil
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"inshopa.ir/engine/commercepg"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,10 +22,11 @@ import (
 	"inshopa.ir/engine/management/contracttest"
 )
 
-func TestStandalone(t *testing.T)           { testCheckout(t, false, false) }
-func TestDashboardCheckout(t *testing.T)    { testCheckout(t, true, false) }
-func TestRetryAmountAdmission(t *testing.T) { testCheckout(t, false, true) }
-func testCheckout(t *testing.T, delegated, retryCase bool) {
+func TestStandalone(t *testing.T)           { testCheckout(t, false, false, false) }
+func TestDashboardCheckout(t *testing.T)    { testCheckout(t, true, false, false) }
+func TestRetryAmountAdmission(t *testing.T) { testCheckout(t, false, true, false) }
+func TestDigiRecovery(t *testing.T)         { testCheckout(t, false, false, true) }
+func testCheckout(t *testing.T, delegated, retryCase, digiCase bool) {
 	dsn := os.Getenv("ENGINE_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("requires isolated inshopa_engine_test")
@@ -49,7 +51,7 @@ func testCheckout(t *testing.T, delegated, retryCase bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var starts atomic.Int32
+	var starts, inquiries atomic.Int32
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var op operation
@@ -62,7 +64,15 @@ func testCheckout(t *testing.T, delegated, retryCase bool) {
 			w.WriteHeader(503)
 			return
 		}
-		json.NewEncoder(w).Encode(result{OperationID: op.OperationID, Amount: op.Amount, Reference: "verified-" + op.Attempt, Outcome: "success"})
+		outcome := "success"
+		if !delegated && op.Operation == "inquiry" {
+			if inquiries.Add(1) == 1 {
+				outcome = "failed"
+			} else if op.Reference != "verified-"+op.Attempt || len(op.Return) > 0 {
+				t.Error("late inquiry replaced saved evidence")
+			}
+		}
+		json.NewEncoder(w).Encode(result{OperationID: op.OperationID, Amount: op.Amount, Reference: "verified-" + op.Attempt, Outcome: outcome})
 	}))
 	defer endpoint.Close()
 	cfg := Config{PublicURL: "http://localhost:8080", Shops: map[string]Shop{shop: {
@@ -71,6 +81,9 @@ func testCheckout(t *testing.T, delegated, retryCase bool) {
 	}}}
 	if retryCase {
 		cfg.Shops[shop].Gateways["payping"] = Gateway{Merchant: id()}
+	}
+	if digiCase {
+		cfg.Shops[shop].Gateways["digipay"] = testDigiGateway()
 	}
 	storage := os.Getenv("ENGINE_TEST_S3")
 	if storage != "" {
@@ -131,7 +144,15 @@ func testCheckout(t *testing.T, delegated, retryCase bool) {
 	}
 	if storage != "" {
 		image := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
+		testShop := s.Config.Shops[shop]
+		testShop.Limits.Storage = 24
+		s.Config.Shops[shop] = testShop
 		k := ok("upload", "", object{"data": image})["key"]
+		if code, _ := call("upload", "", object{"data": image}); code != 409 {
+			t.Fatalf("storage quota %d", code)
+		}
+		testShop.Limits.Storage = 0
+		s.Config.Shops[shop] = testShop
 		if ok("media", "", object{"key": k})["data"] != image {
 			t.Fatal("storage mismatch")
 		}
@@ -157,6 +178,18 @@ func testCheckout(t *testing.T, delegated, retryCase bool) {
 			t.Fatal(rec.Code, rec.Body.String())
 		}
 		variant = created.Variant.ID
+		before := s.Config.Shops[shop]
+		limited := before
+		limited.Limits.Products = 1
+		s.Config.Shops[shop] = limited
+		req = httptest.NewRequest("POST", "/v1/shops/"+shop+"/products", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+key)
+		rec = httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code < 400 || rec.Code >= 500 || !strings.Contains(rec.Body.String(), "PRODUCT_LIMIT") {
+			t.Fatal("product quota", rec.Code, rec.Body.String())
+		}
+		s.Config.Shops[shop] = before
 
 	}
 	// Seed only the delivery boundary. Verification, linking, password hashing
@@ -266,6 +299,12 @@ func testCheckout(t *testing.T, delegated, retryCase bool) {
 			}
 		})
 	}
+	if digiCase {
+		testDigi(t, s, shop, key, func() (int, object) {
+			return visit("POST", cart+"/checkout", sessions[0], "digi-order", object{"quote_id": quotes[0], "payment_method": "digipay"})
+		})
+		return
+	}
 	if retryCase {
 		// The price plus local delivery is 10101 IRR. PayPing requires whole tomans.
 		counts := func() [3]int {
@@ -292,6 +331,13 @@ func testCheckout(t *testing.T, delegated, retryCase bool) {
 		if status != 200 {
 			t.Fatal(status, out)
 		}
+		bankReq := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: cfg.Shops[shop]}
+		loaded, _, loadErr := bankReq.load(out["attempt_id"].(string))
+		var persisted int64
+		if err := db.QueryRow("SELECT bank_order_id FROM payment_attempts WHERE id=$1", loaded.Attempt).Scan(&persisted); loadErr != nil || err != nil || persisted <= 0 || loaded.BankOrder != persisted {
+			t.Fatal("bank order changed", loadErr, err)
+		}
+
 		ok("payment-review", "", object{"attempt": out["attempt_id"], "outcome": "failed"})
 		path := "/v1/me/orders/" + out["order_id"].(string)
 		status, detail := visit("GET", path, sessions[0], "", nil)
@@ -365,12 +411,21 @@ func testCheckout(t *testing.T, delegated, retryCase bool) {
 	}
 	run("payment", aid)
 	run("payment", aid)
+	if !delegated {
+		var status string
+		if err := db.QueryRow("SELECT status FROM payment_attempts WHERE id=$1", aid).Scan(&status); err != nil || status != "failed" || inquiries.Load() != 1 {
+			t.Fatal("failed attempt should wait for late callback", status, err)
+		}
+	}
 	for range 2 {
 		rec := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/return/"+shop+"/"+aid, nil))
+		s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/return/"+shop+"/"+aid+"?reference=not-evidence", nil))
 		if rec.Code != 200 {
 			t.Fatal("callback", rec.Code)
 		}
+	}
+	if !delegated && inquiries.Load() != 2 {
+		t.Fatal("expected one late inquiry", inquiries.Load())
 	}
 	var charge string
 	var stock, held int
@@ -451,6 +506,15 @@ func testCheckout(t *testing.T, delegated, retryCase bool) {
 	if code, v := refund(win.i); code != 200 || v["id"] != rid {
 		t.Fatal("refund replay", code, v)
 	}
+	var workflow string
+	if err := db.QueryRow(`UPDATE order_support_workflows SET submitted_at=now()-interval '4 days',response_due_at=now()-interval '2 days',escalation_due_at=now()-interval '1 day' WHERE refund_request_id=$1 RETURNING id`, rid).Scan(&workflow); err != nil {
+		t.Fatal(err)
+	}
+	run("refund-deadline", workflow)
+	var detected bool
+	if err := db.QueryRow("SELECT response_overdue_at>response_due_at FROM order_support_workflows WHERE id=$1", workflow).Scan(&detected); err != nil || !detected {
+		t.Fatal("deadline not recorded", err)
+	}
 	seller("PATCH", "/refund-requests/"+rid, object{"action": "approve", "approved_amount_irr": 100, "response": "approved"}, 200)
 	record := object{"action": "record_return", "returned_amount_irr": 100, "external_namespace": "manual", "external_reference": "return-id", "response": "returned"}
 	for i := range 2 {
@@ -462,7 +526,23 @@ func testCheckout(t *testing.T, delegated, retryCase bool) {
 		t.Fatal("manual refund not counted")
 	}
 	ok("refund", "", object{"charge": charge, "amount": 11000, "key": "refund1"})
+	checkRefund := func(want int64) {
+		t.Helper()
+		report, err := commercepg.New(db).Overview(ctx, shop)
+		if err != nil || report.Summary.ClosedAfterPayment != want {
+			t.Fatalf("closed after refund: %d want %d err %v", report.Summary.ClosedAfterPayment, want, err)
+		}
+		var mode string
+		if err = db.QueryRow("SELECT provider_mode FROM payment_attempts WHERE id=(SELECT attempt_id FROM verified_charges WHERE id=$1)", charge).Scan(&mode); err != nil || mode != "custom" {
+			t.Fatal(mode, err)
+		}
+	}
+	checkRefund(0)
+	if code, _ := call("refund", "", object{"charge": charge, "amount": 1, "key": "reserved"}); code != 409 {
+		t.Fatal("reservation ignored")
+	}
 	run("refund", "refund1")
+	checkRefund(1)
 	if v := ok("refund-status", "", object{"key": "refund1"}); v["status"] != "success" {
 		t.Fatal("refund", v)
 	}

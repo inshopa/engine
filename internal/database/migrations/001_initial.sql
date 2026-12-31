@@ -121,6 +121,9 @@ CREATE TABLE refunds (
     shop_id uuid GENERATED ALWAYS AS (shop_uuid(shop)) STORED,
     amount bigint NOT NULL,
     status text NOT NULL,
+    outcome_id uuid DEFAULT gen_random_uuid() UNIQUE NOT NULL,
+    settled_at timestamptz,
+    CONSTRAINT refunds_state CHECK (status IN ('manual','new','unknown','failed','success') AND (status='success')=(settled_at IS NOT NULL)),
     CONSTRAINT refunds_amount_check CHECK ((amount > 0))
 );
 
@@ -286,3 +289,18 @@ ALTER TABLE shipping_settings
 
 INSERT INTO shops(id,name,settings) VALUES(gen_random_uuid()::text,'Default',jsonb_build_object('initial',true));
 INSERT INTO dashboard_instance(singleton) VALUES(true);
+
+CREATE OR REPLACE VIEW settled_refunds AS
+SELECT id,shop_id,order_id,payment_attempt_id,amount_irr,created_at FROM refund_outcomes
+UNION ALL
+SELECT f.outcome_id,f.shop_id,c.order_id,c.attempt_id,f.amount,f.settled_at
+FROM refunds f JOIN verified_charges c ON (c.shop_id,c.id)=(f.shop_id,f.charge)
+WHERE f.status='success';
+
+-- Standalone SDK objects share the same shop byte budget as catalog media.
+CREATE TABLE sdk_uploads (
+ shop_id uuid NOT NULL REFERENCES shops(commerce_id),
+ object_key text NOT NULL,
+ size_bytes bigint NOT NULL CHECK (size_bytes>0),
+ PRIMARY KEY (shop_id,object_key)
+);

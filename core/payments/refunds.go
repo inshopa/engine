@@ -106,6 +106,12 @@ func buyerScope(p Buyer, shopID string) error {
 	return nil
 }
 
+// FitsRefund includes outstanding reservations in committed, but only
+// completed returns belong to the financial reporting ledger.
+func FitsRefund(charge, committed, requested int64) bool {
+	return requested > 0 && committed >= 0 && committed <= charge && requested <= charge-committed
+}
+
 func RequestRefund(ctx context.Context, store RequestStore, p Buyer, oid, key, fingerprint, rid, wid string, body Request) (RefundResult, error) {
 	if err := body.Normalize(); err != nil {
 		return RefundResult{}, err
@@ -159,7 +165,7 @@ func RequestRefund(ctx context.Context, store RequestStore, p Buyer, oid, key, f
 		if err != nil {
 			return err
 		}
-		if body.Amount > charge-returned {
+		if !FitsRefund(charge, returned, body.Amount) {
 			return fault.RequestExceedsBalance
 		}
 		kind := "refund"
@@ -194,7 +200,7 @@ func RequestRefund(ctx context.Context, store RequestStore, p Buyer, oid, key, f
 			return err
 		}
 
-		return store.Deadline(ctx, wid, responseDue)
+		return store.Deadline(ctx, sid, wid, responseDue)
 	}()
 	if err != nil {
 		return RefundResult{}, err
@@ -282,7 +288,7 @@ func UpdateRefund(ctx context.Context, store UpdateStore, actor, sid, rid, key, 
 			if err != nil {
 				return err
 			}
-			if in.ReturnedAmount > charge-totalReturned {
+			if !FitsRefund(charge, totalReturned, in.ReturnedAmount) {
 				return fault.RefundExceedsPayment
 			}
 			duplicate, err := store.ReferenceExists(ctx, ReferenceExistsInput{ShopID: sid, Namespace: in.ExternalNamespace, Reference: in.ExternalReference})

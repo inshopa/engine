@@ -1,0 +1,118 @@
+package host
+
+import (
+	"encoding/json"
+	"inshopa.ir/engine/providers/digipay"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+type digiTransport func(*http.Request) (*http.Response, error)
+
+func (f digiTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+func testDigiGateway() Gateway {
+	return Gateway{Digi: digipay.Credentials{ClientID: "test", ClientSecret: "private", Username: "test", Password: "test"}}
+}
+
+func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, object)) {
+	const tracking = "123456789"
+	var aid, oid string
+	starts, verifies, deliveries := 0, 0, 0
+	var first string
+	s.digi.Transport = digiTransport(func(req *http.Request) (*http.Response, error) {
+		response := `{"result":{"status":0}}`
+		switch req.URL.Path {
+		case "/digipay/api/oauth/token":
+			response = `{"access_token":"token"}`
+		case "/digipay/api/tickets/business":
+			starts++
+			response = `{"result":{"status":0},"ticket":"v2:example","redirectUrl":"https://www.mydigipay.com/web-pay/tgs/v2:example"}`
+		case "/digipay/api/purchases/verify":
+			verifies++
+			if verifies == 1 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			response = `{"result":{"status":0},"providerId":"` + aid + `","trackingCode":"123456789","amount":10100,"paymentGateway":10}`
+		case "/digipay/api/purchases/deliver":
+			deliveries++
+			b, _ := io.ReadAll(req.Body)
+			var v struct {
+				TrackingCode, InvoiceNumber string
+				DeliveryDate                int64
+				Products                    []string
+			}
+			if json.Unmarshal(b, &v) != nil || v.TrackingCode != tracking || v.InvoiceNumber != oid || v.DeliveryDate <= 0 || len(v.Products) != 1 {
+				t.Fatal("delivery body", string(b))
+			}
+			if deliveries == 1 {
+				first = string(b)
+				return nil, io.ErrUnexpectedEOF
+			}
+			if first != string(b) {
+				t.Fatal("delivery changed after retry")
+			}
+		default:
+			t.Fatal(req.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response)), Header: http.Header{}}, nil
+	})
+	status, out := checkout()
+	if status != 200 || starts != 1 {
+		t.Fatal(status, out, starts)
+	}
+	aid = out["attempt_id"].(string)
+	oid = out["order_id"].(string)
+	check := func(expected string) {
+		var ticket, code string
+		if err := s.DB.QueryRow("SELECT coalesce(digipay_ticket,''),coalesce(provider_reference,'') FROM payment_attempts WHERE id=$1", aid).Scan(&ticket, &code); err != nil || ticket != "v2:example" || code != expected {
+			t.Fatal("reference", ticket, code, err)
+		}
+	}
+	check("")
+	callback := func(amount string, want int) {
+		values := url.Values{"type": {"13"}, "result": {"SUCCESS"}, "providerId": {aid}, "amount": {amount}, "trackingCode": {tracking}}
+		req := httptest.NewRequest("POST", "/return/"+shop+"/"+aid, strings.NewReader(values.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatal("callback", w.Code, w.Body.String())
+		}
+	}
+	callback("1", 400)
+	callback("10100", 200)
+	check("")
+	run := func(kind string) {
+		if _, err := s.DB.Exec("UPDATE jobs SET due=now() WHERE shop=$1 AND id=$2", shop, kind+"-"+aid); err != nil {
+			t.Fatal(err)
+		}
+		r := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: s.Config.Shops[shop]}
+		r.process(kind, aid)
+	}
+	run("payment")
+	check(tracking)
+	callback("10100", 200)
+	for _, state := range []string{"pending", "delivered"} {
+		ref := ""
+		if state == "delivered" {
+			ref = "item-1"
+		}
+		req := httptest.NewRequest("PATCH", "/v1/shops/"+shop+"/orders/"+oid+"/fulfillment", strings.NewReader(`{"expected":{"status":"`+state+`","tracking":"`+ref+`"},"status":"delivered","tracking":"item-1"}`))
+		req.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatal("fulfillment", w.Code, w.Body.String())
+		}
+	}
+	for range 3 {
+		run("digipay_deliver")
+	}
+	if starts != 1 || verifies != 2 || deliveries != 2 {
+		t.Fatal(starts, verifies, deliveries)
+	}
+}

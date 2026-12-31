@@ -17,8 +17,15 @@ import (
 	"time"
 
 	"inshopa.ir/engine/dashboard"
+	"inshopa.ir/engine/internal/database"
 )
 
+// Set by the release build. An unstamped local build is not a release.
+var ReleaseVersion string
+
+func Runtime() dashboard.Runtime {
+	return dashboard.Runtime{Version: ReleaseVersion, Compatibility: database.Compatibility()}
+}
 func DashboardCLI(ctx context.Context, db *sql.DB, args []string) error {
 	if len(args) != 3 || args[1] != "--shop" || !ValidShopID(args[2]) {
 		return errors.New("usage: engine dashboard pair|status|revoke --shop ID")
@@ -197,8 +204,10 @@ func (r *request) prove(link, kind string, x dashboard.Exchange, site bool) (das
 	key := dashboard.Private(r.dashboardKey("proof"))
 	m.PublicKey = dashboard.Public(key)
 	m.Version = dashboard.Protocol
+	runtime := Runtime()
+	m.Runtime = &runtime
 	m.Management = dashboard.ManagementVersion
-	m.MaxImages = dashboard.MaxImages
+	m.MaxImages = cfg.Limits.Images
 	m.MaxImageBytes = dashboard.MaxImageBytes
 	m.Images = r.storage != nil
 	m.Operations = slices.Clone(dashboard.Operations)
@@ -263,7 +272,7 @@ func (r *request) extra(w http.ResponseWriter) bool {
 	switch r.grant.Operation {
 	case "usage":
 		var n, size int64
-		if e := r.DB.QueryRowContext(r.Context(), "SELECT (SELECT count(*) FROM products WHERE shop_id=$1 AND status<>'archived'),coalesce(sum(size_bytes),0) FROM media_objects WHERE shop_id=$1", r.scope).Scan(&n, &size); e != nil {
+		if e := r.DB.QueryRowContext(r.Context(), "SELECT (SELECT count(*) FROM products WHERE shop_id=$1),"+storageUsage, r.scope).Scan(&n, &size); e != nil {
 			fail(w, r.Request, e)
 		} else {
 			ready, err := r.readiness()
@@ -271,7 +280,7 @@ func (r *request) extra(w http.ResponseWriter) bool {
 				fail(w, r.Request, err)
 				return true
 			}
-			send(w, 200, object{"products": n, "storage_bytes": size, "max_products": 500, "ready": ready})
+			send(w, 200, object{"products": n, "storage_bytes": size, "max_products": r.config.Limits.Products, "max_images": r.config.Limits.Images, "max_storage_bytes": r.config.Limits.Storage, "ready": ready})
 		}
 	case "overview":
 		r.overview(w)

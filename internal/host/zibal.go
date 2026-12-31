@@ -53,7 +53,10 @@ func (r *request) zibalReference(a operation, status string, form url.Values, ma
 		if e := r.exec("UPDATE engine.payment_attempts SET provider_reference=$3,status='pending' WHERE shop_id=shop_uuid($1) AND id=$2 AND status='unknown' AND provider_reference IS NULL", r.shop, a.Attempt, ref); e != nil {
 			return e
 		}
-		return r.exec(`INSERT INTO engine.jobs(shop,id,kind,payload,due) VALUES($1,$2,'payment',jsonb_build_object('key',$3::text),now())
- ON CONFLICT(shop,id) DO UPDATE SET tries=engine.jobs.tries+1,due=now()`, r.shop, "payment-"+a.Attempt, a.Attempt)
+		return r.wakePayment(a.Attempt)
 	})
+}
+func (r *request) wakePayment(key string) error {
+	return r.exec(`INSERT INTO engine.jobs(shop,id,kind,payload,due) VALUES($1,$2,'payment',jsonb_build_object('key',$3::text),now())
+ ON CONFLICT(shop,id) DO UPDATE SET tries=engine.jobs.tries+1,due=now()`, r.shop, "payment-"+key, key)
 }

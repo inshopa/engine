@@ -38,7 +38,7 @@ type RequestStore interface {
 	RequestOrderLock(ctx context.Context, in RequestOrderLockInput) (RequestOrderLockRecord, error)
 	RequestReplay(ctx context.Context, in RequestReplayInput) (RequestReplayRecord, error)
 	ReturnedTotal(ctx context.Context, in ReturnedTotalInput) (string, error)
-	Deadline(context.Context, string, time.Time) error
+	Deadline(context.Context, string, string, time.Time) error
 }
 type UpdateStore interface {
 	AcceptedAttemptLock(ctx context.Context, in AcceptedAttemptLockInput) (value.String, error)

@@ -11,6 +11,23 @@ import (
 	"time"
 )
 
+const MarkRefundOverdue = `-- name: MarkRefundOverdue :exec
+UPDATE order_support_workflows
+SET response_overdue_at=now()
+WHERE shop_id=$1 AND id=$2
+ AND responded_at IS NULL AND resolved_at IS NULL AND response_overdue_at IS NULL AND response_due_at<=now()
+`
+
+type MarkRefundOverdueParams struct {
+	ShopID     string
+	WorkflowID string
+}
+
+func (q *Queries) MarkRefundOverdue(ctx context.Context, arg MarkRefundOverdueParams) error {
+	_, err := q.db.ExecContext(ctx, MarkRefundOverdue, arg.ShopID, arg.WorkflowID)
+	return err
+}
+
 const RefundAcceptedAttemptLock = `-- name: RefundAcceptedAttemptLock :one
 SELECT accepted_payment_attempt_id FROM orders WHERE id=$1 AND shop_id=$2 FOR UPDATE
 `

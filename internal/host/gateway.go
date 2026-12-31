@@ -95,7 +95,7 @@ func (g Gateway) custom(ctx context.Context, in operation) (result, error) {
 	}
 	return out, nil
 }
-func (g Gateway) call(ctx context.Context, a operation) (result, error) {
+func (g Gateway) call(ctx context.Context, a operation, digi digipay.Client) (result, error) {
 	if g.Endpoint != "" {
 		return g.custom(ctx, a)
 	}
@@ -195,7 +195,7 @@ func (g Gateway) call(ctx context.Context, a operation) (result, error) {
 			out.Outcome, err = c.Outcome(ctx, g.Torob, ref, a.Amount)
 		}
 	case "digipay":
-		c := digipay.Client{}
+		c := digi
 		if start {
 			var items []digipay.Item
 			for _, x := range q.Items {
@@ -207,11 +207,10 @@ func (g Gateway) call(ctx context.Context, a operation) (result, error) {
 			}
 			out.Reference, out.URL = t.Ticket, t.RedirectURL
 		} else {
-			f := a.Return
-			code := f.Get("trackingCode")
-			if f.Get("result") == "SUCCESS" && f.Get("providerId") == a.Attempt && f.Get("amount") == fmt.Sprint(a.Amount) && f.Get("type") == "13" && digipay.ValidTracking(code) {
+			if code, valid := reconcile.DigiTracking(a.Return, a.Attempt, a.Amount); valid {
 				err = c.Verify(ctx, g.Digi, a.Attempt, code, a.Amount)
 				if err == nil {
+					out.Reference = code
 					out.Outcome = "success"
 				}
 			}
@@ -227,7 +226,10 @@ func (g Gateway) call(ctx context.Context, a operation) (result, error) {
 
 func (g Gateway) bank(ctx context.Context, a operation, phone string) (result, error) {
 	c := bankipg.Client{}
-	p := bankipg.Payment{OrderID: a.BankOrder, Amount: a.Amount, Callback: a.Callback}
+	p, bindErr := reconcile.BankInstruction(a.BankOrder, a.Amount, a.Callback)
+	if bindErr != nil {
+		return result{}, bindErr
+	}
 	out := result{Reference: a.Reference, Amount: a.Amount, Outcome: "pending"}
 	var err error
 	if a.Operation == "start" {

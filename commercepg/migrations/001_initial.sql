@@ -166,7 +166,7 @@ CREATE TABLE payment_attempts (
     CONSTRAINT payment_attempts_domain_binding_scope CHECK (((domain_binding_id IS NULL) OR ((shop_id IS NOT NULL) AND (original_host IS NOT NULL)))),
     CONSTRAINT payment_attempts_expected_amount_irr_check CHECK ((expected_amount_irr > 0)),
     CONSTRAINT payment_attempts_mellat_sale_reference_check CHECK (((mellat_sale_reference_id IS NULL) OR ((provider = 'behpardakht'::text) AND (mellat_sale_reference_id > 0)))),
-    CONSTRAINT payment_attempts_provider_mode_check CHECK ((provider_mode = ANY (ARRAY['mock'::text, 'zibal_sandbox'::text, 'zibal'::text, 'bale_test'::text, 'bale'::text, 'zarinpal_sandbox'::text, 'zarinpal'::text, 'payping'::text, 'parsian'::text, 'sadad'::text, 'pasargad'::text, 'saman'::text, 'behpardakht'::text, 'irankish'::text, 'digipay'::text, 'torobpay'::text, 'snapppay_stage'::text, 'snapppay'::text]))),
+    CONSTRAINT payment_attempts_provider_mode_check CHECK ((provider_mode = ANY (ARRAY['custom'::text, 'custom_sandbox'::text, 'mock'::text, 'zibal_sandbox'::text, 'zibal'::text, 'bale_test'::text, 'bale'::text, 'zarinpal_sandbox'::text, 'zarinpal'::text, 'payping'::text, 'parsian'::text, 'sadad'::text, 'pasargad'::text, 'saman'::text, 'behpardakht'::text, 'irankish'::text, 'digipay'::text, 'torobpay'::text, 'snapppay_stage'::text, 'snapppay'::text]))),
     CONSTRAINT payment_attempts_saman_ref_num_check CHECK (((saman_ref_num IS NULL) OR ((provider = 'saman'::text) AND (length(btrim(saman_ref_num)) > 0)))),
     CONSTRAINT payment_attempts_status_check CHECK ((status = ANY (ARRAY['initiating'::text, 'pending'::text, 'unknown'::text, 'failed'::text, 'verified'::text]))),
     CONSTRAINT payment_callback_required CHECK (((provider_mode <> ALL (ARRAY['zibal'::text, 'zibal_sandbox'::text, 'zarinpal'::text, 'zarinpal_sandbox'::text, 'payping'::text, 'parsian'::text, 'sadad'::text, 'pasargad'::text, 'saman'::text, 'behpardakht'::text, 'irankish'::text, 'digipay'::text, 'torobpay'::text, 'snapppay_stage'::text, 'snapppay'::text])) OR (callback_url <> ''::text)))
@@ -755,3 +755,8 @@ CREATE TABLE commerce_events (
  UNIQUE(shop_id,kind,occurrence)
 );
 CREATE INDEX commerce_events_pending ON commerce_events(shop_id,due_at,id) WHERE delivered_at IS NULL;
+
+-- Financial reads include only final returns. Hosts can project additional
+-- settlement ledgers into this shape without exposing reservations.
+CREATE VIEW settled_refunds AS
+SELECT id,shop_id,order_id,payment_attempt_id,amount_irr,created_at FROM refund_outcomes;

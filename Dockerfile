@@ -12,7 +12,8 @@ COPY dashboard/ dashboard/
 COPY providers/ providers/
 COPY internal/ internal/
 COPY cmd/ cmd/
-RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /engine ./cmd/engine
+ARG ENGINE_VERSION
+RUN CGO_ENABLED=0 go build -ldflags="-X inshopa.ir/engine/internal/host.ReleaseVersion=${ENGINE_VERSION}" -mod=readonly -trimpath -o /engine ./cmd/engine
 FROM scratch
 ENV PATH=/
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/

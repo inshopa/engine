@@ -19,6 +19,12 @@ var host string
 
 func baselineSQL() string { return "CREATE SCHEMA engine;\n" + migrations.Baseline() + host }
 
+// Include both baseline inputs and the operator-facing config generation.
+// Bump the generation when SDK, credentials or Compose need manual changes.
+func Compatibility() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("storefront-key-v1\x00"+baselineSQL())))
+}
+
 func Open(dsn string) (*sql.DB, error) {
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 		u, err := url.Parse(dsn)

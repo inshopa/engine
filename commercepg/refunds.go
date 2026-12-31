@@ -72,3 +72,9 @@ func (s Store) SellerRefund(ctx context.Context, shop, id string) (payments.Refu
 	row, e := s.q.RefundShopDetail(ctx, dbquery.RefundShopDetailParams{ShopID: shop, RefundID: id})
 	return Refund(RefundRecord(row)), e
 }
+
+// MarkRefundOverdue is safe to repeat and never changes fulfillment or money.
+// Both hosts retain the first detection time. The deadline is response_due_at.
+func (s Store) MarkRefundOverdue(ctx context.Context, shop, workflow string) error {
+	return s.q.MarkRefundOverdue(ctx, dbquery.MarkRefundOverdueParams{ShopID: shop, WorkflowID: workflow})
+}

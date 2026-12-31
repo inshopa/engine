@@ -47,7 +47,13 @@ func (s *Server) bootstrap() error {
 }
 func (g Gateway) fingerprint() string { raw, _ := json.Marshal(g); return digest(string(raw)) }
 func (g Gateway) mode(name string) string {
-	if name == "saman" || g.Endpoint != "" {
+	if g.Endpoint != "" {
+		if g.Sandbox {
+			return "custom_sandbox"
+		}
+		return "custom"
+	}
+	if name == "saman" {
 		return "mock"
 	}
 	if g.Sandbox {
@@ -150,7 +156,7 @@ func (r *request) gateways() (any, error) {
 			return nil, err
 		}
 		status := "connected"
-		if mode != p && mode != "mock" || p == "saman" {
+		if mode == "mock" || mode == "custom_sandbox" || mode != p && mode != "custom" {
 			status = "test_ready"
 		}
 		versions = append(versions, object{"id": id, "provider": p, "credentials": "********", "created_at": created, "status": status, "provider_mode": mode})

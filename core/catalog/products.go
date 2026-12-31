@@ -32,7 +32,7 @@ func Create(ctx context.Context, store CreationStore, shopID, owner string, limi
 		if e := catalogCountProductsErr; e != nil {
 			return e
 		}
-		if count+len(items) > limit {
+		if limit > 0 && count+len(items) > limit {
 			return fault.ProductLimitReached
 		}
 		for _, in := range items {

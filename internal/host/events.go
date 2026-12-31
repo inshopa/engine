@@ -15,13 +15,12 @@ var errLeaseLost = errors.New("event delivery lease superseded")
 
 type EventDestination struct{ Endpoint, Secret string }
 
-func (r *request) record(ctx context.Context, shop string, kind events.Kind, resource, occurrence string) error {
+func (r *request) record(ctx context.Context, shop string, kind events.Kind, resource, occurrence string, handlers ...func() error) error {
 	destination := ""
 	if endpoint := r.Config.Shops[r.shop].Events.Endpoint; endpoint != "" {
 		destination = digest(endpoint)
 	}
-	_, err := commercepg.Record(ctx, r.tx, uuid(), shop, kind, resource, occurrence, destination)
-	return err
+	return commercepg.Publish(ctx, r.tx, uuid(), shop, kind, resource, occurrence, destination, handlers...)
 }
 
 // A lease is committed before the HTTP call. A crash or lost response repeats

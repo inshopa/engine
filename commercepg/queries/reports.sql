@@ -7,7 +7,7 @@ scoped_orders AS MATERIALIZED (
  SELECT o.status,o.fulfillment_status,o.shipment_hold,o.created_at,
    (EXISTS(SELECT 1 FROM refund_requests r WHERE r.shop_id=o.shop_id AND r.order_id=o.id AND r.kind='cancellation' AND r.status='completed')
     OR COALESCE((SELECT COALESCE(sum(r.amount_irr),0) >= (SELECT c.amount_irr FROM verified_charges c WHERE c.attempt_id=o.accepted_payment_attempt_id)
-                 FROM refund_outcomes r WHERE r.payment_attempt_id=o.accepted_payment_attempt_id),false)) AS closed_after_payment
+                 FROM settled_refunds r WHERE r.payment_attempt_id=o.accepted_payment_attempt_id),false)) AS closed_after_payment
  FROM orders o JOIN owned_shop s ON s.id=o.shop_id
 ),
 totals AS (
@@ -75,9 +75,9 @@ WITH owned AS (
  FROM product_totals
 ), returns AS MATERIALIZED (
  SELECT r.id,r.order_id,r.amount_irr,r.created_at AS recorded_at,c.disposition,
- COALESCE((SELECT sum(previous.amount_irr) FROM refund_outcomes previous
+ COALESCE((SELECT sum(previous.amount_irr) FROM settled_refunds previous
  WHERE previous.payment_attempt_id=r.payment_attempt_id AND (previous.created_at,previous.id)<=(r.created_at,r.id)),0)>=c.amount_irr AS fully_returned
- FROM owned s JOIN refund_outcomes r ON r.shop_id=s.id
+ FROM owned s JOIN settled_refunds r ON r.shop_id=s.id
  JOIN verified_charges c ON c.attempt_id=r.payment_attempt_id AND c.shop_id=s.id AND c.order_id=r.order_id
  JOIN payment_attempts p ON p.id=c.attempt_id AND p.provider_mode=ANY(sqlc.arg(modes)::text[])
  WHERE r.created_at>=sqlc.arg(starts_at)::timestamptz AND r.created_at<sqlc.arg(ends_before)::timestamptz
