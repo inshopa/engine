@@ -138,10 +138,16 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 		r := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: s.Config.Shops[shop]}
 		r.process(kind, aid)
 	}
-	run("payment")
-	check("")
-	run("payment")
-	check(tracking)
+	contracttest.VerifySequence(t, s.DB, aid, "digipay", func(step string) {
+		run("payment")
+		if step == "confirmed" {
+			check(tracking)
+		} else {
+			check("")
+		}
+	}, func() contracttest.Calls {
+		return contracttest.Calls{Start: starts, Verify: verifies, Rejected: rejected}
+	})
 	if rejected != 1 {
 		t.Fatal("rejected candidate checks", rejected)
 	}

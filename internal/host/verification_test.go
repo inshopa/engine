@@ -15,7 +15,7 @@ func TestSharedVerification(t *testing.T) {
 			if w.Code != 200 {
 				t.Fatal(w.Code)
 			}
-		}, func(id string) {
+		}, func(id string, _ bool) {
 			if _, err := s.DB.Exec("UPDATE jobs SET due=now() WHERE shop=$1 AND id=$2", shop, "payment-"+id); err != nil {
 				t.Fatal(err)
 			}

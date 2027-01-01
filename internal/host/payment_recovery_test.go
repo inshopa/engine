@@ -97,7 +97,13 @@ func recoveryGateway(t *testing.T, name string) Gateway {
 	}
 }
 
+func TestPaypingReportRecovery(t *testing.T) {
+	p := &providerProbe{t: t, name: "payping", reportOnly: true}
+	testCheckout(t, checkoutCase{provider: p.name, gateway: recoveryGateway(t, p.name), run: p.exercise})
+}
+
 type providerProbe struct {
+	reportOnly                               bool
 	closeDuringStart                         string
 	t                                        *testing.T
 	name, aid, order, state                  string
@@ -174,7 +180,7 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		path := "/return/" + shop + "/" + p.aid
 		switch p.name {
 		case "payping":
-			if p.state == "paid" {
+			if p.state == "paid" && !p.reportOnly {
 				form = url.Values{"paymentCode": {"10304221-27c9-4bf8-a012-909acb3fa00a"}, "paymentRefId": {"456"}}
 			}
 		case "digipay":
@@ -231,16 +237,9 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 			t.Fatal("closed order exposed a redirect")
 		}
 		callback()
-		for range 3 {
-			restart()
-		}
-		want := "accepted"
-		if p.closeDuringStart == "cancelled" {
-			want = "cancelled"
-		}
-		var count int
-		if err := s.DB.QueryRow("SELECT count(*) FROM verified_charges WHERE attempt_id=$1 AND disposition=$2", p.aid, want).Scan(&count); err != nil || count != 1 || p.starts != 1 {
-			t.Fatalf("charges=%d want=%s err=%v probe=%+v", count, want, err, p)
+		contracttest.LateCharge(t, s.DB, p.aid, p.closeDuringStart, restart)
+		if p.starts != 1 {
+			t.Fatal(p.starts)
 		}
 		return
 	}
@@ -294,23 +293,65 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 			cfg.Gateways[p.name] = Gateway{Endpoint: "https://shop.example", Secret: id() + id(), Inquiry: true}
 			s.Config.Shops[shop] = cfg
 			p.duplicate = callback
-			restart() // Only the early receipt is available after restart.
-		} else {
+			// Only the early receipt is available after restart.
+		}
+		switch p.name {
+		case "parsian", "sadad", "irankish", "pasargad", "behpardakht":
+			contracttest.VerifySequence(t, s.DB, p.aid, p.name, func(step string) {
+				switch step {
+				case "lost-settle":
+					restart()
+				case "negative":
+					p.state = "failed"
+					restart()
+				case "confirmed":
+					p.state = "paid"
+					if p.name == "irankish" || p.name == "pasargad" {
+						callback()
+					}
+					restart()
+				default:
+					callback()
+				}
+			}, func() contracttest.Calls {
+				return contracttest.Calls{Start: p.starts, Verify: p.verifies, Read: p.reads, Settle: p.settles}
+			})
+		case "zarinpal":
+			callback()
+			contracttest.VerifySequence(t, s.DB, p.aid, p.name, func(step string) {
+				if step == "negative" {
+					p.state = "failed"
+					restart()
+				} else {
+					p.state = "paid"
+					callback()
+					restart()
+				}
+			}, func() contracttest.Calls {
+				return contracttest.Calls{Start: p.starts, Verify: p.verifies, Read: p.reads}
+			})
+		default:
 			callback()
 		}
-		if p.name != "bale" {
+		if p.name == "zibal" || p.name == "payping" || p.name == "snapppay" || p.name == "torobpay" {
 			check("pending", 0)
 		}
 	}
 	var extra string
 	switch p.name {
-	case "zibal", "zarinpal", "payping", "pasargad", "irankish":
+	case "zibal", "payping":
 		// A negative provider report ends the current job. A later callback
 		// can only reopen reconciliation against the saved payment.
 		if !p.loseStart {
 			p.state = "failed"
 			restart()
 			check("failed", 0)
+			if p.name == "payping" {
+				contracttest.PaypingRecovery(t, s.DB, p.aid, !p.reportOnly, 15, func() contracttest.Calls {
+					return contracttest.Calls{Start: p.starts, Verify: p.verifies, Read: p.reads}
+				}, func(ref string) { p.state = "paid"; callback() }, restart)
+				return
+			}
 			if p.name == "zibal" {
 				// A retry was dispatched before the first payment was confirmed late.
 				r := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: s.Config.Shops[shop]}
@@ -337,16 +378,21 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 			callback()
 		}
 	case "snapppay", "torobpay":
-		p.state = "REVERT"
-		restart()
-		check("failed", 0)
-		p.state = "VERIFY"
-		callback()
-		check("failed", 0)
-		if p.settles != 1 {
-			t.Fatal("late check repeated settlement")
-		}
-		p.state = "SETTLE"
+		contracttest.InstallmentRecovery(t, s.DB, p.aid, p.name, func(state string, _ bool) {
+			if state == "replay" {
+				callback()
+				restart()
+				return
+			}
+			p.state = state
+			if state == "VERIFY" {
+				callback()
+			} else {
+				restart()
+			}
+		}, func() contracttest.Calls {
+			return contracttest.Calls{Start: p.starts, Read: p.reads, Verify: p.verifies, Settle: p.settles}
+		})
 	}
 	restart()
 	check("verified", 1)
@@ -368,15 +414,11 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 	}
 	if extra != "" {
 		r := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: s.Config.Shops[shop]}
-		for range 2 {
+		contracttest.LateCharge(t, s.DB, extra, "extra", func() {
 			if _, err := r.settle(payments.Evidence{AttemptID: extra, Reference: "7150", Amount: 10100, Outcome: "success"}); err != nil {
 				t.Fatal(err)
 			}
-		}
-		var count int
-		if err := s.DB.QueryRow("SELECT count(*) FROM verified_charges WHERE attempt_id=$1 AND disposition='extra'", extra).Scan(&count); err != nil || count != 1 {
-			t.Fatal("extra charge", count, err)
-		}
+		})
 	}
 	before := p.verifies + p.settles + p.reads
 	contracttest.PaymentReplay(t, s.DB, p.aid, true, func() { callback(); restart() })
@@ -392,10 +434,6 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 	case "behpardakht":
 		if p.verifies != 1 || p.reads != 1 || p.settles != 2 {
 			t.Fatal("receipt not reused", p)
-		}
-	case "payping":
-		if p.verifies != 2 || p.reads != 2 {
-			t.Fatal("payping callback fallback", p)
 		}
 	case "irankish", "pasargad":
 		if p.verifies != 1 {
@@ -493,13 +531,16 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 			return reply(`{"data":{"code":101}}`)
 		}
 	case "payping":
-		const code = "10304221-27c9-4bf8-a012-909acb3fa00a"
+		code := "10304221-27c9-4bf8-a012-909acb3fa00a"
+		if p.reportOnly {
+			code = "10304221-27c9-4bf8-a012-909acb3fa00b"
+		}
 		switch path {
 		case "/v3/pay":
 			return p.start(`{"paymentCode":"` + code + `","amount":1010}`)
 		case "/v3/report/" + code:
 			p.reads++
-			if p.state == "paid" {
+			if p.state == "paid" && !p.reportOnly {
 				return nil, context.DeadlineExceeded
 			}
 			status := 5
