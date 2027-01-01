@@ -38,6 +38,15 @@ func TestOrderClosesDuringStart(t *testing.T) {
 	}
 }
 
+func directReturn(s *Server, shop, aid string) func(url.Values) int {
+	return func(v url.Values) int {
+		req := httptest.NewRequest("POST", "/return/"+shop+"/"+aid, strings.NewReader(v.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, req)
+		return w.Code
+	}
+}
 func TestPaymentRecovery(t *testing.T) {
 	for _, name := range []string{"zibal", "zarinpal", "payping", "snapppay", "torobpay", "sadad", "parsian", "pasargad", "irankish", "behpardakht", "digipay", "bale"} {
 		t.Run(name, func(t *testing.T) {
@@ -295,6 +304,34 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		// Only authenticated inquiry can rebind a missing Zibal reference.
 		callback()
 	} else {
+		switch p.name {
+		case "behpardakht", "snapppay":
+			contracttest.CallbackBoundary(t, s.DB, p.aid, p.name, directReturn(s, shop, p.aid), func() contracttest.Calls {
+				return contracttest.Calls{Start: p.starts, Verify: p.verifies, Read: p.reads, Settle: p.settles}
+			})
+		case "bale":
+			secret := s.Config.Shops[shop].Gateways["bale"].Secret
+			wallet := func(body object) *httptest.ResponseRecorder {
+				raw, _ := json.Marshal(body)
+				req := httptest.NewRequest("POST", "/bale/"+shop+"/"+p.aid, strings.NewReader(string(raw)))
+				req.Header.Set("Authorization", "Bearer "+secret)
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				s.Handler().ServeHTTP(w, req)
+				return w
+			}
+			invoice := wallet(object{})
+			var details object
+			if invoice.Code != 200 || json.Unmarshal(invoice.Body.Bytes(), &details) != nil || details["currency"] != "IRR" || details["amount"] != float64(10100) {
+				t.Fatal("invoice", invoice.Code)
+			}
+			contracttest.WalletReceipts(t, s.DB, p.aid, details["payload"].(string), "bot-"+p.aid, 10100, func(payload, currency, ref string, amount int64) int {
+				return wallet(object{"payload": payload, "currency": currency, "receipt": ref, "amount": amount}).Code
+			})
+			if wallet(object{}).Code != 409 {
+				t.Fatal("paid invoice was reissued")
+			}
+		}
 		// Re-enter the actual callback while the provider request is in flight.
 		if p.name == "behpardakht" {
 			cfg := s.Config.Shops[shop]

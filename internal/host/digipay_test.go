@@ -102,6 +102,9 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 	}
 	aid = out["attempt_id"].(string)
 	oid = out["order_id"].(string)
+	contracttest.CallbackBoundary(t, s.DB, aid, "digipay", directReturn(s, shop, aid), func() contracttest.Calls {
+		return contracttest.Calls{Start: starts, Verify: verifies, Rejected: rejected}
+	})
 	check := func(expected string) {
 		var ticket, code string
 		if err := s.DB.QueryRow("SELECT coalesce(digipay_ticket,''),coalesce(provider_reference,'') FROM payment_attempts WHERE id=$1", aid).Scan(&ticket, &code); err != nil || ticket != "v2:example" || code != expected {

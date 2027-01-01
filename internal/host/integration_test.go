@@ -528,7 +528,7 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 			Bind: func(aid, ref string) bool {
 				r := &request{Server: s, Request: httptest.NewRequest("POST", "/", nil), shop: shop, config: cfg.Shops[shop]}
 				a, status, err := r.load(aid)
-				return err == nil && r.zibalReference(a, status, url.Values{"trackId": {ref}}, true) == nil
+				return err == nil && r.manualZibalReference(a, status, url.Values{"trackId": {ref}}) == nil
 			},
 			Worker: func(aid string) {
 				r := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: cfg.Shops[shop]}

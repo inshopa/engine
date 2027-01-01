@@ -218,7 +218,7 @@ func (g Gateway) bank(ctx context.Context, a operation, c bankipg.Client) (resul
 		return result{}, bindErr
 	}
 	out := result{Reference: a.Reference, Amount: a.Amount, Outcome: "pending"}
-	check := reconcile.BankCheck{Payment: p, Mode: a.Provider, Reference: a.Reference, Receipt: a.MellatReceipt, Candidates: a.Candidates, Save: a.saveReceipt}
+	check := reconcile.BankCheck{Payment: p, Mode: a.Provider, Reference: a.Reference, Receipt: a.MellatReceipt, Candidates: a.Candidates, Save: a.saveReceipt, Reject: a.reject}
 	gbank := reconcile.BankCredentials{Merchant: g.Merchant, Sadad: g.Sadad, Dorsa: g.Dorsa, Mellat: g.Mellat, IranKish: g.IranKish}
 	var err error
 	out.Outcome, err = check.Check(ctx, c, gbank)

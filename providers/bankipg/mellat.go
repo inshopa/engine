@@ -110,7 +110,17 @@ func (c Client) MellatVerify(ctx context.Context, cred MellatCredential, order, 
 		// Inquiry resolves an uncertain verification using the very same order and receipt.
 		value, err = c.mellatCall(ctx, "bpInquiryRequest", cred, op)
 	}
-	return value == "0" || value == "43", err
+	if err != nil {
+		return false, err
+	}
+	switch value {
+	case "0", "43":
+		return true, nil
+	case "42":
+		return false, nil
+	default:
+		return false, errResponse
+	}
 }
 func (c Client) MellatSettle(ctx context.Context, cred MellatCredential, order, receipt int64) (bool, error) {
 	value, err := c.mellatCall(ctx, "bpSettleRequest", cred, mellatOperation{OrderID: order, SaleOrderID: order, Receipt: receipt})

@@ -1,0 +1,88 @@
+package contracttest
+
+import (
+	"database/sql"
+	"fmt"
+	"net/url"
+	"testing"
+)
+
+// CallbackBoundary runs before a valid callback (including after a candidate
+// was already queued). No malformed return should spend a gateway call.
+func CallbackBoundary(t *testing.T, db *sql.DB, aid, provider string, send func(url.Values) int, calls func() Calls) {
+	t.Helper()
+	var status, token string
+	var amount, bank int64
+	if err := db.QueryRow(`SELECT status,coalesce(provider_reference,''),expected_amount_irr,coalesce(bank_order_id,0) FROM payment_attempts WHERE id=$1`, aid).Scan(&status, &token, &amount, &bank); err != nil || status != "pending" {
+		t.Fatal(status, err)
+	}
+	cases := []struct {
+		name     string
+		fields   url.Values
+		accepted bool
+	}{}
+	add := func(name string, v url.Values, ok bool) {
+		cases = append(cases, struct {
+			name     string
+			fields   url.Values
+			accepted bool
+		}{name, v, ok})
+	}
+	switch provider {
+	case "behpardakht":
+		add("empty", url.Values{}, true)
+		add("failed", url.Values{"ResCode": {"17"}}, true)
+		add("missing", url.Values{"SaleOrderId": {fmt.Sprint(bank)}}, false)
+		add("failed-wrong-order", url.Values{"ResCode": {"17"}, "SaleOrderId": {fmt.Sprint(bank + 1)}}, false)
+		add("conflicting-token", url.Values{"RefId": {token + "1"}, "SaleOrderId": {fmt.Sprint(bank)}, "SaleReferenceId": {"123"}, "ResCode": {"0"}}, false)
+		add("repeated", url.Values{"RefId": {token}, "SaleOrderId": {fmt.Sprint(bank)}, "SaleReferenceId": {"123", "124"}, "ResCode": {"0"}}, false)
+	case "digipay":
+		add("empty", url.Values{}, true)
+		add("failed", url.Values{"result": {"FAILED"}}, true)
+		add("wrong-amount", url.Values{"result": {"SUCCESS"}, "providerId": {aid}, "amount": {fmt.Sprint(amount + 1)}, "type": {"13"}, "trackingCode": {"123456789"}}, false)
+		add("wrong-owner", url.Values{"result": {"SUCCESS"}, "providerId": {"other"}, "amount": {fmt.Sprint(amount)}, "type": {"13"}, "trackingCode": {"123456789"}}, false)
+	case "snapppay":
+		add("empty", url.Values{}, false)
+		add("wrong-transaction", url.Values{"state": {"OK"}, "amount": {fmt.Sprint(amount)}, "transactionId": {"unrelated"}}, false)
+	}
+	initial := calls()
+	for _, tc := range cases {
+		t.Run(provider+"-return-"+tc.name, func(t *testing.T) {
+			code := send(tc.fields)
+			if tc.accepted && code != 200 || !tc.accepted && (code < 400 || code >= 500) {
+				t.Fatal(code)
+			}
+			var clean bool
+			if err := db.QueryRow(`SELECT status='pending' AND mellat_sale_reference_id IS NULL AND NOT EXISTS(SELECT 1 FROM verified_charges WHERE attempt_id=$1) FROM payment_attempts WHERE id=$1`, aid).Scan(&clean); err != nil || !clean {
+				t.Fatal(clean, err)
+			}
+			calls().Expect(t, tc.name, initial)
+		})
+	}
+}
+
+func WalletReceipts(t *testing.T, db *sql.DB, aid, payload, ref string, amount int64, send func(payload, currency, ref string, amount int64) int) {
+	t.Helper()
+	for _, bad := range []struct {
+		payload, currency, receipt string
+		amount                     int64
+	}{
+		{payload, "IRR", ref, amount + 1}, {payload, "USD", ref, amount}, {payload + "x", "IRR", ref, amount}, {payload, "IRR", " " + ref, amount},
+	} {
+		if code := send(bad.payload, bad.currency, bad.receipt, bad.amount); code < 400 || code >= 500 {
+			t.Fatal("wallet invalid receipt", code)
+		}
+	}
+	var status string
+	if err := db.QueryRow("SELECT status FROM payment_attempts WHERE id=$1", aid).Scan(&status); err != nil || status != "pending" {
+		t.Fatal(status, err)
+	}
+	PaymentReplay(t, db, aid, true, func() {
+		if code := send(payload, "IRR", ref, amount); code != 200 {
+			t.Fatal("wallet replay", code)
+		}
+	})
+	if code := send(payload, "IRR", ref+"-second", amount); code < 400 || code >= 500 {
+		t.Fatal("wallet changed receipt", code)
+	}
+}

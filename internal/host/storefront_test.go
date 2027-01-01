@@ -288,8 +288,8 @@ func exerciseStorefront(t *testing.T, builtin, methods bool) {
 				t.Fatal("signed refresh scope", retained, err)
 			}
 		}
-		callback := func(status int) {
-			request := httptest.NewRequest("POST", "/v1/storefront/return/"+bind.ID+"/"+attempt, strings.NewReader(`{"method":"GET","form":"status=success"}`))
+		callback := func(status int, form string) {
+			request := httptest.NewRequest("POST", "/v1/storefront/return/"+bind.ID+"/"+attempt, strings.NewReader(`{"method":"GET","form":"`+form+`"}`))
 			sign(request)
 			test(request, status)
 		}
@@ -302,10 +302,11 @@ func exerciseStorefront(t *testing.T, builtin, methods bool) {
 			t.Fatal(err)
 		}
 		host = "wrong.example"
-		callback(400)
+		callback(400, "status=success")
 		host = "shop.example"
-		callback(200)
-		callback(200)
+		callback(400, "status=success&status=duplicate")
+		callback(200, "status=success")
+		callback(200, "status=success")
 		logout := httptest.NewRequest("POST", "/v1/storefront/auth/logout", nil)
 		logout.Header.Set("X-Session-Token", tokens[0])
 		sign(logout)

@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/lib/pq"
+	"inshopa.ir/engine/core/fault"
 	"log"
 	"maps"
 	"net/http"
@@ -16,10 +18,8 @@ import (
 	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/core/payments"
 	"inshopa.ir/engine/providers/bale"
-	"inshopa.ir/engine/providers/bankipg"
 	"inshopa.ir/engine/providers/digipay"
 	"inshopa.ir/engine/providers/reconcile"
-	"inshopa.ir/engine/providers/snapppay"
 )
 
 func (r *request) enqueue(kind, key string, due time.Time) error {
@@ -321,116 +321,44 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 		respond(w, nil, invalid)
 		return
 	}
-	late := a.work(status, r.config.Gateways[a.Provider]).CanRecheck()
-	if status == "verified" || (status == "failed" && !late) {
-		respond(w, object{"status": status, "attempt": key}, nil)
-		return
-	}
-	if payments.PostReturn(a.Provider) && req.Method != "POST" {
-		respond(w, nil, invalid)
-		return
-	}
-	for _, vs := range req.Form {
-		if len(vs) != 1 {
-			respond(w, nil, invalid)
-			return
-		}
-	}
-	if a.Provider == "behpardakht" && r.config.Gateways[a.Provider].Endpoint == "" {
-		token := a.Reference
-		if status == "unknown" && token == "" {
-			token = req.Form.Get("RefId")
-		}
-		if _, valid := reconcile.MellatReceipt(req.Form, a.BankOrder, token, a.MellatReceipt); !valid || !bankipg.ValidMellatToken(token) {
-			respond(w, nil, invalid)
-			return
-		}
-	}
-	if a.Provider == "snapppay" && r.config.Gateways[a.Provider].Endpoint == "" && !snapppay.ValidReturn(req.Form, key, a.Amount) {
-		respond(w, nil, invalid)
-		return
-	}
-	if a.Provider == "digipay" && r.config.Gateways[a.Provider].Endpoint == "" {
-		if _, valid := reconcile.DigiTracking(req.Form, key, a.Amount); !valid {
-			respond(w, nil, invalid)
-			return
-		}
-	}
-	if a.Provider == "zibal" && r.config.Gateways[a.Provider].Endpoint == "" {
-		if e = r.zibalReference(a, status, req.Form, false); e != nil {
-			respond(w, nil, e)
-			return
-		}
-	} else if status != "pending" && !late && !(status == "unknown" && r.config.Gateways[a.Provider].Endpoint == "" && payments.PostReturn(a.Provider)) {
-		respond(w, nil, conflict)
-		return
-	}
-	fields := req.Form
-	if r.config.Gateways[a.Provider].Endpoint == "" {
-		switch a.Provider {
-		case "zarinpal":
-			if reconcile.Authority(req.Form, a.Reference) != nil {
-				respond(w, nil, invalid)
+	g := r.config.Gateways[a.Provider]
+	if g.Endpoint != "" {
+		// Custom contracts own their form fields and inquiry capabilities.
+		late := a.work(status, g).CanRecheck()
+		if status != "verified" && (status != "failed" || late) {
+			for _, vs := range req.Form {
+				if len(vs) != 1 {
+					respond(w, nil, invalid)
+					return
+				}
+			}
+			if status != "pending" && !late {
+				respond(w, nil, conflict)
 				return
 			}
-		case "payping":
-			n, err := reconcile.PaypingReceipt(req.Form, req.PostForm, a.Reference)
-			if err != nil {
-				respond(w, nil, invalid)
-				return
-			}
-			fields = url.Values{}
-			if n > 0 {
-				fields.Set("paymentCode", a.Reference)
-				fields.Set("paymentRefId", fmt.Sprint(n))
+			e = r.saveReturn(key, reconcile.ReturnEvidence{Fields: req.Form, Late: late})
+			if e == nil {
+				r.process("payment", key)
 			}
 		}
-	}
-	if r.config.Gateways[a.Provider].Endpoint == "" {
-		var names []string
-		switch a.Provider {
-		case "digipay":
-			names = []string{"result", "providerId", "amount", "type", "trackingCode"}
-		case "behpardakht":
-			names = []string{"RefId", "ResCode", "SaleOrderId", "SaleReferenceId"}
-		case "snapppay":
-			names = []string{"transactionId", "amount", "state"}
+	} else {
+		cb := reconcile.Callback{Mode: a.Provider, Attempt: key, Amount: a.Amount, BankOrder: a.BankOrder, Status: status, Reference: a.Reference, Receipt: a.MellatReceipt}
+		e = cb.Run(req.Method, req.Form, req.PostForm, reconcile.CallbackHost{
+			BindZibal: func(ref string) error { return r.bindZibal(a, ref, false) },
+			Persist:   func(v reconcile.ReturnEvidence) error { return r.saveReturn(key, v) },
+			Check: func(v reconcile.ReturnEvidence) error {
+				if v.Action == reconcile.PollSaved {
+					if err := r.saveReturn(key, v); err != nil {
+						return err
+					}
+				}
+				r.process("payment", key)
+				return nil
+			},
+		})
+		if errors.Is(e, reconcile.ErrInvalidReturn) || errors.Is(e, reconcile.ErrWrongReference) {
+			e = invalid
 		}
-		if names != nil {
-			fields = url.Values{}
-			for _, name := range names {
-				fields[name] = req.Form[name]
-			}
-		}
-	}
-	data, _ := json.Marshal(fields)
-	e = r.atomic(func() error {
-		lateReceipt := late && a.Provider == "payping" && r.config.Gateways[a.Provider].Endpoint == "" && fields.Get("paymentRefId") != ""
-		if late && !lateReceipt {
-			return r.wakePayment(key)
-		}
-		// Candidates are untrusted until the provider confirms them. A second
-		// callback cannot replace an earlier tracking code or receipt.
-		candidate := ""
-		if r.config.Gateways[a.Provider].Endpoint == "" {
-			switch a.Provider {
-			case "digipay":
-				candidate = req.Form.Get("trackingCode")
-			case "behpardakht":
-				candidate = req.Form.Get("RefId") + ":" + req.Form.Get("SaleReferenceId")
-			}
-		}
-		if e := r.exec(`UPDATE engine.payment_attempts SET details=CASE
-          WHEN $4::text<>'' THEN jsonb_set(details,'{candidates}',jsonb_build_object($4::text,$3::jsonb)||coalesce(details->'candidates','{}'::jsonb))
-          WHEN provider='snapppay' AND details#>>'{return,state,0}'='OK' THEN details
-          ELSE jsonb_set(details,'{return}',$3::jsonb) END
-          WHERE shop_id=shop_uuid($1) AND id=$2 AND (status IN ('pending','unknown') OR ($5 AND status='failed'))`, shop, key, string(data), candidate, lateReceipt); e != nil {
-			return e
-		}
-		return r.wakePayment(key)
-	})
-	if e == nil {
-		r.process("payment", key)
 	}
 	if e == nil {
 		if result, current, err := r.load(key); err == nil && result.Order == a.Order {
@@ -438,6 +366,27 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 	respond(w, object{"attempt": key, "status": status}, e)
+}
+
+func (r *request) saveReturn(key string, v reconcile.ReturnEvidence) error {
+	return r.atomic(func() error {
+		lateReceipt := v.Late && v.Action == reconcile.VerifyPayping
+		if v.Late && !lateReceipt {
+			return r.wakePayment(key)
+		}
+		data, err := json.Marshal(v.Fields)
+		if err != nil {
+			return err
+		}
+		if e := r.exec(`UPDATE engine.payment_attempts SET details=CASE
+ WHEN $4::text<>'' THEN jsonb_set(details,'{candidates}',jsonb_build_object($4::text,$3::jsonb)||coalesce(details->'candidates','{}'::jsonb))
+ WHEN provider='snapppay' AND details#>>'{return,state,0}'='OK' THEN details
+ ELSE jsonb_set(details,'{return}',$3::jsonb) END
+ WHERE shop_id=shop_uuid($1) AND id=$2 AND (status IN ('pending','unknown') OR ($5 AND status='failed'))`, r.shop, key, string(data), v.Candidate, lateReceipt); e != nil {
+			return e
+		}
+		return r.wakePayment(key)
+	})
 }
 
 func (s *Server) bale(w http.ResponseWriter, req *http.Request) {
@@ -470,20 +419,29 @@ func (s *Server) bale(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	payload := key + "." + mac(g.Secret, shop+":"+key)
+	bill := bale.Invoice{Attempt: key, Status: status, Payload: payload, Amount: a.Amount}
 	if in.Receipt == "" {
-		var open bool
-		if status != "pending" || s.DB.QueryRowContext(req.Context(), "SELECT status='pending' AND expires_at>now() FROM engine.orders WHERE shop_id=shop_uuid($1) AND id=$2", shop, a.Order).Scan(&open) != nil || !open {
+		if in.Payload != "" || in.Amount != 0 || in.Currency != "" {
+			respond(w, nil, invalid)
+			return
+		}
+		var state string
+		var expires, now time.Time
+		if err := s.DB.QueryRowContext(req.Context(), "SELECT status,expires_at,now() FROM engine.orders WHERE shop_id=shop_uuid($1) AND id=$2", shop, a.Order).Scan(&state, &expires, &now); err != nil || !bill.Open(state, expires, now) {
 			respond(w, nil, conflict)
 			return
 		}
 		respond(w, object{"payload": payload, "currency": "IRR", "amount": a.Amount}, nil)
 		return
 	}
-	if !match(payload, in.Payload) || !bale.ValidReceipt(in.Amount, a.Amount, in.Currency, in.Receipt) || (status != "pending" && status != "verified") {
-		respond(w, nil, invalid)
-		return
+	done, e := bill.Record(in.Payload, in.Currency, in.Receipt, in.Amount, r.settle)
+	if errors.Is(e, bale.ErrReceipt) || errors.Is(e, bale.ErrClosed) {
+		e = invalid
 	}
-	done, e := r.settle(payments.Evidence{AttemptID: key, Outcome: "success", Reference: "bale:" + in.Receipt, Amount: a.Amount})
+	var pg *pq.Error
+	if errors.Is(e, fault.Conflict) || errors.As(e, &pg) && pg.Code == "23505" {
+		e = conflict
+	}
 	respond(w, object{"recorded": done}, e)
 }
 
@@ -502,7 +460,7 @@ func (r *request) admin(action string) (any, error) {
 		if e != nil || a.Provider != "zibal" || status != "unknown" {
 			return nil, conflict
 		}
-		if e = r.zibalReference(a, status, url.Values{"trackId": {in.TrackID}}, true); e != nil {
+		if e = r.manualZibalReference(a, status, url.Values{"trackId": {in.TrackID}}); e != nil {
 			return nil, e
 		}
 		r.process("payment", a.Attempt)

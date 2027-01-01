@@ -9,9 +9,8 @@ import (
 	"inshopa.ir/engine/providers/zibal"
 )
 
-// A callback may supply a candidate after a lost initiation response.
-// Only an inquiry from the shop's merchant account can bind that ID.
-func (r *request) zibalReference(a operation, status string, form url.Values, manual bool) error {
+// Manual recovery requires verified evidence for a new binding.
+func (r *request) manualZibalReference(a operation, status string, form url.Values) error {
 	ref, e := reconcile.ZibalCandidate(form, a.Attempt, a.Reference)
 	if e != nil {
 		if ref != "" && e == reconcile.ErrWrongReference {
@@ -19,7 +18,7 @@ func (r *request) zibalReference(a operation, status string, form url.Values, ma
 		}
 		return invalid
 	}
-	if ref == "" && (manual || a.Reference == "") {
+	if ref == "" {
 		return invalid
 	}
 	if a.Reference != "" {
@@ -28,6 +27,9 @@ func (r *request) zibalReference(a operation, status string, form url.Values, ma
 	if status != "unknown" {
 		return conflict
 	}
+	return r.bindZibal(a, ref, true)
+}
+func (r *request) bindZibal(a operation, ref string, manual bool) error {
 	g, ok := r.config.Gateways[a.Provider]
 	if !ok || a.Provider != "zibal" || g.Endpoint != "" {
 		return invalid

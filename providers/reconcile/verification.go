@@ -19,6 +19,7 @@ type BankCheck struct {
 	Receipt         int64
 	Candidates      []url.Values
 	Save            func(int64) error
+	Reject          func(string) error
 }
 
 func (b BankCheck) Check(ctx context.Context, c bankipg.Client, g BankCredentials) (string, error) {
@@ -39,6 +40,7 @@ func (b BankCheck) Check(ctx context.Context, c bankipg.Client, g BankCredential
 		return c.IranKishOutcome(ctx, g.IranKish, p, b.Reference)
 	case "behpardakht":
 		if b.Receipt == 0 {
+			var uncertain error
 			for _, candidate := range b.Candidates {
 				n, valid := MellatReceipt(candidate, p.OrderID, b.Reference, 0)
 				if !valid {
@@ -46,9 +48,18 @@ func (b BankCheck) Check(ctx context.Context, c bankipg.Client, g BankCredential
 				}
 				confirmed, e := c.MellatVerify(ctx, g.Mellat, p.OrderID, n)
 				if e != nil {
-					return "", e
+					if ctx.Err() != nil {
+						return "", ctx.Err()
+					}
+					uncertain = errors.Join(uncertain, e)
+					continue
 				}
 				if !confirmed {
+					if b.Reject != nil {
+						if err := b.Reject(b.Reference + ":" + candidate.Get("SaleReferenceId")); err != nil {
+							return "", err
+						}
+					}
 					continue
 				}
 				if b.Save == nil {
@@ -61,6 +72,9 @@ func (b BankCheck) Check(ctx context.Context, c bankipg.Client, g BankCredential
 				break
 			}
 			if b.Receipt == 0 {
+				if uncertain != nil {
+					return "", uncertain
+				}
 				if len(b.Candidates) > 0 {
 					return "", ErrInvalidReturn
 				}
