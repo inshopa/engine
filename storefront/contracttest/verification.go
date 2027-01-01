@@ -70,3 +70,23 @@ func ZibalVerification(t *testing.T, db *sql.DB, amount int64, install func(http
 		t.Fatalf("start/verify/inquiry=%d/%d/%d", starts, verifies, reads)
 	}
 }
+
+// PaymentReplay exercises the hosts' actual handlers and persisted jobs. The
+// fixture owns the transport and credentials, not the accounting expectations.
+func PaymentReplay(t *testing.T, db *sql.DB, id string, paid bool, replay func()) {
+	t.Helper()
+	for range 2 {
+		replay()
+		var status string
+		var charges, events, unconsumed int
+		err := db.QueryRow(`SELECT a.status,
+ (SELECT count(*) FROM verified_charges c WHERE c.shop_id=a.shop_id AND c.attempt_id=a.id),
+ (SELECT count(*) FROM commerce_events e WHERE e.shop_id=a.shop_id AND e.resource_id=a.order_id AND e.kind='order.paid'),
+ (SELECT count(*) FROM order_items i WHERE i.shop_id=a.shop_id AND i.order_id=a.order_id AND NOT EXISTS
+ (SELECT 1 FROM inventory_reservations r WHERE r.shop_id=i.shop_id AND r.order_item_id=i.id AND r.status='consumed' AND r.quantity=i.quantity))
+ FROM payment_attempts a WHERE a.id=$1`, id).Scan(&status, &charges, &events, &unconsumed)
+		if err != nil || paid && (status != "verified" || charges != 1 || events != 1 || unconsumed != 0) || !paid && (status != "unknown" || charges != 0 || events != 0) {
+			t.Fatalf("replay paid=%t status=%s charges=%d events=%d unconsumed=%d err=%v", paid, status, charges, events, unconsumed, err)
+		}
+	}
+}

@@ -150,6 +150,7 @@ func (r *request) load(key string) (operation, string, error) {
 			if old.valid(a.Provider) && old.fingerprint() == fingerprint {
 				r.config.Gateways = maps.Clone(r.config.Gateways)
 				r.config.Gateways[a.Provider] = old
+				g = old
 				found = true
 				break
 			}
@@ -405,7 +406,8 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 	}
 	data, _ := json.Marshal(fields)
 	e = r.atomic(func() error {
-		if late {
+		lateReceipt := late && a.Provider == "payping" && r.config.Gateways[a.Provider].Endpoint == "" && fields.Get("paymentRefId") != ""
+		if late && !lateReceipt {
 			return r.wakePayment(key)
 		}
 		// Candidates are untrusted until the provider confirms them. A second
@@ -423,7 +425,7 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
           WHEN $4::text<>'' THEN jsonb_set(details,'{candidates}',jsonb_build_object($4::text,$3::jsonb)||coalesce(details->'candidates','{}'::jsonb))
           WHEN provider='snapppay' AND details#>>'{return,state,0}'='OK' THEN details
           ELSE jsonb_set(details,'{return}',$3::jsonb) END
-          WHERE shop_id=shop_uuid($1) AND id=$2 AND status IN ('pending','unknown')`, shop, key, string(data), candidate); e != nil {
+          WHERE shop_id=shop_uuid($1) AND id=$2 AND (status IN ('pending','unknown') OR ($5 AND status='failed'))`, shop, key, string(data), candidate, lateReceipt); e != nil {
 			return e
 		}
 		return r.wakePayment(key)

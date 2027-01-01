@@ -3,6 +3,7 @@ package host
 import (
 	"encoding/json"
 	"inshopa.ir/engine/providers/digipay"
+	"inshopa.ir/engine/storefront/contracttest"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -119,6 +120,10 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 		}
 	}
 	callback("1", 400)
+	cfg := s.Config.Shops[shop]
+	cfg.PreviousGateways = map[string][]Gateway{"digipay": {cfg.Gateways["digipay"]}}
+	cfg.Gateways["digipay"] = Gateway{Endpoint: "https://shop.example", Secret: id() + id(), Inquiry: true}
+	s.Config.Shops[shop] = cfg
 	next, err := New(s.DB, s.Config)
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +145,7 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 	if rejected != 1 {
 		t.Fatal("rejected candidate checks", rejected)
 	}
-	callback("10100", 200)
+	contracttest.PaymentReplay(t, s.DB, aid, true, func() { callback("10100", 200); run("payment") })
 	for _, state := range []string{"pending", "delivered"} {
 		ref := ""
 		if state == "delivered" {

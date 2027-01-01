@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"inshopa.ir/engine/core/orders"
+	"inshopa.ir/engine/storefront/contracttest"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -172,6 +173,10 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		form := url.Values{"orderId": {p.aid}}
 		path := "/return/" + shop + "/" + p.aid
 		switch p.name {
+		case "payping":
+			if p.state == "paid" {
+				form = url.Values{"paymentCode": {"10304221-27c9-4bf8-a012-909acb3fa00a"}, "paymentRefId": {"456"}}
+			}
 		case "digipay":
 			form = url.Values{"type": {"13"}, "result": {"SUCCESS"}, "providerId": {p.aid}, "amount": {"10100"}, "trackingCode": {"123456790"}}
 		case "behpardakht":
@@ -249,7 +254,7 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		return
 	}
 	if p.loseStart {
-		restart()
+		contracttest.PaymentReplay(t, s.DB, p.aid, false, restart)
 		check("unknown", 0)
 		if p.starts != 1 {
 			t.Fatal("replayed initiation")
@@ -284,6 +289,10 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 	} else {
 		// Re-enter the actual callback while the provider request is in flight.
 		if p.name == "behpardakht" {
+			cfg := s.Config.Shops[shop]
+			cfg.PreviousGateways = map[string][]Gateway{p.name: {cfg.Gateways[p.name]}}
+			cfg.Gateways[p.name] = Gateway{Endpoint: "https://shop.example", Secret: id() + id(), Inquiry: true}
+			s.Config.Shops[shop] = cfg
 			p.duplicate = callback
 			restart() // Only the early receipt is available after restart.
 		} else {
@@ -370,9 +379,7 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		}
 	}
 	before := p.verifies + p.settles + p.reads
-	callback()
-	callback()
-	restart()
+	contracttest.PaymentReplay(t, s.DB, p.aid, true, func() { callback(); restart() })
 	check("verified", 1)
 	if before != p.verifies+p.settles+p.reads || p.starts > 1 {
 		t.Fatal("provider called after settlement", p)
@@ -386,7 +393,11 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		if p.verifies != 1 || p.reads != 1 || p.settles != 2 {
 			t.Fatal("receipt not reused", p)
 		}
-	case "irankish", "pasargad", "payping":
+	case "payping":
+		if p.verifies != 2 || p.reads != 2 {
+			t.Fatal("payping callback fallback", p)
+		}
+	case "irankish", "pasargad":
 		if p.verifies != 1 {
 			t.Fatal("repeated confirmation", p)
 		}
@@ -488,6 +499,9 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 			return p.start(`{"paymentCode":"` + code + `","amount":1010}`)
 		case "/v3/report/" + code:
 			p.reads++
+			if p.state == "paid" {
+				return nil, context.DeadlineExceeded
+			}
 			status := 5
 			if p.verifies > 0 {
 				status = 15
@@ -498,6 +512,9 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 			return reply(fmt.Sprintf(`{"paymentStatus":%d,"code":%q,"clientRefId":%q,"amount":10100,"refId":"123"}`, status, code, p.aid))
 		case "/v3/pay/verify":
 			p.verifies++
+			if p.state == "paid" {
+				return reply(fmt.Sprintf(`{"paymentRefId":456,"code":%q,"clientRefId":%q,"amount":1010}`, code, p.aid))
+			}
 			return nil, context.DeadlineExceeded
 		}
 	case "snapppay", "torobpay":
