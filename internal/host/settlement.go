@@ -9,7 +9,7 @@ import (
 	"inshopa.ir/engine/core"
 	"inshopa.ir/engine/core/events"
 	"inshopa.ir/engine/core/inventory"
-	"inshopa.ir/engine/core/orders"
+
 	p "inshopa.ir/engine/core/payments"
 )
 
@@ -48,19 +48,14 @@ func (r *request) Paid(ctx context.Context, shop, order, _ string) error {
 	return r.record(ctx, shop, events.Paid, order, order)
 }
 func (r *request) Delivered(ctx context.Context, shop, order, aid string) error {
-	return r.record(ctx, shop, events.Delivered, order, order, commercepg.OnDigiDelivery(ctx, r.tx, shop, order, aid, func(now time.Time) error {
+	return commercepg.PublishDelivery(ctx, r.tx, uuid(), shop, order, aid, r.eventDestination(), func(now time.Time) error {
 		return r.exec(`INSERT INTO jobs(shop,id,kind,payload) VALUES ($1,'digipay_deliver-'||$2,'digipay_deliver',jsonb_build_object('key',$2::text,'date',$3::bigint))`, r.shop, aid, now.UnixMilli())
-	}))
+	})
 }
 func (r *request) Resolution(context.Context, string, string) error              { return nil }
 func (r *request) Verified(context.Context, string, string, string, int64) error { return nil }
 func (r *request) expire(order string) error {
 	return r.atomic(func() error {
-		ctx := r.Context()
-		x, e := r.LockVerificationOrder(ctx, p.LockVerificationOrderInput{OrderID: order})
-		if e != nil {
-			return e
-		}
-		return orders.Expire(ctx, x.Status, x.ExpiresAt, time.Now(), func(c context.Context) error { return r.Release(c, order) }, func(c context.Context) error { return r.ExpireOrder(c, p.ExpireOrderInput{OrderID: order}) })
+		return r.ExpireReserved(r.Context(), order, r.Release)
 	})
 }

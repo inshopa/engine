@@ -3,6 +3,7 @@ package contracttest
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"image"
 	"image/png"
@@ -23,7 +24,7 @@ const (
 	SellerCredentials
 )
 
-func Seller(t *testing.T, h http.Handler, shop string, auth map[string]string, setup GatewaySetup, storage bool) {
+func Seller(t *testing.T, h http.Handler, shop string, auth map[string]string, setup GatewaySetup, storage bool, db *sql.DB) {
 	t.Helper()
 	root := "/v1/shops/" + shop
 	invoke := func(method, path string, body any, headers map[string]string) (int, obj) {
@@ -153,10 +154,48 @@ func Seller(t *testing.T, h http.Handler, shop string, auth map[string]string, s
 				hdr[k] = v
 			}
 		}
-		if status, out := invoke("PUT", u["upload_url"].(string), img.Bytes(), hdr); status != 200 {
+		expired := run("POST", p+"/image-uploads", nil, 201)
+		if _, err := db.Exec("UPDATE media_uploads SET expires_at=now()-interval '1 second' WHERE id=$1", expired["upload_id"]); err != nil {
+			t.Fatal(err)
+		}
+		hdr["X-Upload-Token"] = expired["headers"].(obj)["X-Upload-Token"].(string)
+		if code, _ := invoke("PUT", expired["upload_url"].(string), img.Bytes(), hdr); code != 401 && code != 403 {
+			t.Fatal("expired PUT", code)
+		}
+		hdr["X-Upload-Token"] = u["headers"].(obj)["X-Upload-Token"].(string)
+		type result struct {
+			code int
+			out  obj
+		}
+		results := make(chan result, 2)
+		for range 2 {
+			go func() {
+				code, data := invoke("PUT", u["upload_url"].(string), img.Bytes(), hdr)
+				results <- result{code, data}
+			}()
+		}
+		win, lose := <-results, <-results
+		if win.code != 200 {
+			win, lose = lose, win
+		}
+		if lose.code != 401 && lose.code != 403 && lose.code != 409 {
+			t.Fatal("concurrent upload", win.code, lose.code)
+		}
+		if status, out := win.code, win.out; status != 200 || out["status"] != "uploaded" || out["upload_id"] != u["upload_id"] || out["width"] != float64(4) || out["height"] != float64(4) {
 			t.Fatal("image upload", status, out)
 		}
+		if status, _ := invoke("PUT", u["upload_url"].(string), img.Bytes(), hdr); status != 403 && status != 401 {
+			t.Fatal("reused upload token", status)
+		}
 		im := run("POST", p+"/images", obj{"upload_id": u["upload_id"]}, 201)
+		if again := run("POST", p+"/images", obj{"upload_id": u["upload_id"]}, 201); again["id"] != im["id"] || again["size_bytes"] != im["size_bytes"] {
+			t.Fatal("attach replay changed object")
+		}
+		var committed bool
+		if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM media_uploads u JOIN media_objects m ON (m.shop_id,m.id)=(u.shop_id,u.media_object_id) WHERE u.id=$1 AND u.status='attached' AND m.size_bytes=$2)", u["upload_id"], im["size_bytes"]).Scan(&committed); err != nil || !committed {
+			t.Fatal("missing committed image", err)
+		}
+		t.Log("storage: expiry, concurrent PUT, rejected reuse and attachment replay passed")
 		ip := p + "/images/" + im["id"].(string)
 		run("PATCH", ip, obj{"expected": "", "alt_text": "Test"}, 204)
 		run("PATCH", ip, obj{"cover": true}, 204)

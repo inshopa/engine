@@ -49,3 +49,7 @@ func OnDigiDelivery(ctx context.Context, tx *sql.Tx, shop, order, attempt string
 		return enqueue(time.Now().UTC())
 	}
 }
+
+func PublishDelivery(ctx context.Context, tx *sql.Tx, id, shop, order, attempt, destination string, schedule func(time.Time) error) error {
+	return Publish(ctx, tx, id, shop, events.Delivered, order, order, destination, OnDigiDelivery(ctx, tx, shop, order, attempt, schedule))
+}

@@ -2,6 +2,8 @@ package commercepg
 
 import (
 	"context"
+	"inshopa.ir/engine/core/payments"
+	"time"
 
 	"inshopa.ir/engine/commercepg/internal/dbquery"
 	"inshopa.ir/engine/core/orders"
@@ -186,4 +188,14 @@ type RefreshAttempt = dbquery.PaymentBuyerRefreshRow
 // A shop-bound caller must pass the authenticated commerce shop ID.
 func (s Store) BuyerRefreshAttempts(ctx context.Context, shop, buyer, order, origin string) ([]RefreshAttempt, error) {
 	return s.q.PaymentBuyerRefresh(ctx, dbquery.PaymentBuyerRefreshParams{ShopID: shop, BuyerID: buyer, OrderID: order, OriginalHost: origin})
+}
+
+// ExpireReserved runs in the caller's transaction. The release hook uses
+// the same locks and host-specific low-stock subscribers as checkout.
+func (s Store) ExpireReserved(ctx context.Context, id string, release func(context.Context, string) error) error {
+	o, err := s.LockVerificationOrder(ctx, payments.LockVerificationOrderInput{OrderID: id})
+	if err != nil {
+		return err
+	}
+	return orders.Expire(ctx, o.Status, o.ExpiresAt, time.Now(), func(c context.Context) error { return release(c, id) }, func(c context.Context) error { return s.ExpireOrder(c, payments.ExpireOrderInput{OrderID: id}) })
 }

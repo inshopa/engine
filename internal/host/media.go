@@ -83,23 +83,13 @@ func (s *Server) uploadImage(w http.ResponseWriter, req *http.Request) {
 		r.grant = a.grant
 		r.shop = a.shop
 	}
+	image := pg.ProcessedUpload{UploadID: uid, MediaID: mid, ShopID: shop, Bucket: o.bucket, Key: key, Digest: hash, Width: width, Height: height, Size: int64(len(data))}
 	e = r.atomic(func() error {
-		locked, e := r.MediaLockUpload(ctx, pg.MediaLockUploadParams{UploadID: uid})
-		if e != nil {
-			return e
-		}
-		if !media.Pending(locked.Status, locked.ExpiresAt, time.Now()) {
-			return conflict
-		}
-		if err := r.reserveSpace(ctx, shop, int64(len(data))); err != nil {
-			return err
-		}
-		v := func(s string) sql.NullString { return sql.NullString{String: s, Valid: true} }
-		if e := r.MediaCreateS3Object(ctx, pg.MediaCreateS3ObjectParams{MediaID: mid, ShopID: shop, Bucket: v(o.bucket), ObjectKey: v(key), Sha256: v(hash), Width: int32(width), Height: int32(height), SizeBytes: int64(len(data))}); e != nil {
-			return e
-		}
-		return r.MediaMarkUploaded(ctx, pg.MediaMarkUploadedParams{UploadID: uid, MediaID: v(mid)})
+		return r.RegisterImage(ctx, image, func() error { return r.reserveSpace(ctx, shop, image.Size) }, nil, nil)
 	})
+	if e == media.Expired {
+		e = conflict
+	}
 	if e != nil {
 		// A commit acknowledgement can be lost. Never delete an object referenced by a committed row.
 		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -111,7 +101,7 @@ func (s *Server) uploadImage(w http.ResponseWriter, req *http.Request) {
 		fail(w, req, e)
 		return
 	}
-	send(w, 200, object{"upload_id": uid, "status": "uploaded", "width": width, "height": height, "size_bytes": len(data)})
+	send(w, 200, image.Response())
 }
 
 // Delete only unreferenced blobs. Retry on the next pass if object storage is down.

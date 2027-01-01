@@ -1058,7 +1058,7 @@ func TestSharedManagement(t *testing.T) {
 			t.Fatal("foreign access", rec.Code)
 		}
 	}
-	contracttest.Seller(t, h, shop, map[string]string{"Authorization": "Bearer " + key}, contracttest.Preconfigured, s.storage != nil)
+	contracttest.Seller(t, h, shop, map[string]string{"Authorization": "Bearer " + key}, contracttest.Preconfigured, s.storage != nil, s.DB)
 	if err := s.cleanupImages(t.Context()); err != nil {
 		t.Fatal(err)
 	}

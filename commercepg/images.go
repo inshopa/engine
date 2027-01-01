@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"strconv"
+	"time"
 
 	"inshopa.ir/engine/core/media"
 )
@@ -64,4 +65,41 @@ func (s Store) ExpireImages(ctx context.Context) ([]string, error) {
 		}
 	}
 	return ids, nil
+}
+
+// ProcessedUpload describes an already verified object. Call RegisterImage
+// inside the host transaction, with no external I/O in the callbacks.
+type ProcessedUpload struct {
+	UploadID, MediaID, ShopID, Bucket, Key, Digest string
+	Width, Height                                  int
+	Size                                           int64
+}
+
+func (v ProcessedUpload) Response() map[string]any {
+	return map[string]any{"upload_id": v.UploadID, "status": "uploaded", "width": v.Width, "height": v.Height, "size_bytes": v.Size}
+}
+func (s Store) RegisterImage(ctx context.Context, v ProcessedUpload, quota func() error, mock func() error, consume func() error) error {
+	u, err := s.MediaLockUpload(ctx, MediaLockUploadParams{UploadID: v.UploadID})
+	if err != nil {
+		return err
+	}
+	if !media.Pending(u.Status, u.ExpiresAt, time.Now()) {
+		return media.Expired
+	}
+	if err = quota(); err != nil {
+		return err
+	}
+	value := func(str string) sql.NullString { return sql.NullString{String: str, Valid: true} }
+	if v.Bucket == "" && mock != nil {
+		err = mock()
+	} else {
+		err = s.MediaCreateS3Object(ctx, MediaCreateS3ObjectParams{MediaID: v.MediaID, ShopID: v.ShopID, Bucket: value(v.Bucket), ObjectKey: value(v.Key), Sha256: value(v.Digest), Width: int32(v.Width), Height: int32(v.Height), SizeBytes: v.Size})
+		if err == nil && consume != nil {
+			err = consume()
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return s.MediaMarkUploaded(ctx, MediaMarkUploadedParams{UploadID: v.UploadID, MediaID: value(v.MediaID)})
 }
