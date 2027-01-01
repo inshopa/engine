@@ -56,6 +56,6 @@ func (r *request) Resolution(context.Context, string, string) error             
 func (r *request) Verified(context.Context, string, string, string, int64) error { return nil }
 func (r *request) expire(order string) error {
 	return r.atomic(func() error {
-		return r.ExpireReserved(r.Context(), order, r.Release)
+		return commercepg.ExpireReserved(r.Context(), r, order)
 	})
 }

@@ -1001,8 +1001,56 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 	if _, e := db.Exec("UPDATE engine.orders SET expires_at=now()-interval '1 second' WHERE shop_id=$1 AND id=$2", shop, lateOrder); e != nil {
 		t.Fatal(e)
 	}
-	run("expire", lateOrder)
-	run("expire", lateOrder)
+	t.Run("expiry_shop_scope", func(t *testing.T) {
+		foreign := uuid()
+		if _, err := db.Exec("INSERT INTO shops(id,name) VALUES($1,'unrelated')", foreign); err != nil {
+			t.Fatal(err)
+		}
+		job := "expire-" + lateOrder
+		enqueue := func(owner string) {
+			if _, err := db.Exec(`INSERT INTO jobs(shop,id,kind,payload) VALUES($1,$2,'expire',jsonb_build_object('key',$3::text)) ON CONFLICT(shop,id) DO UPDATE SET due=now()`, owner, job, lateOrder); err != nil {
+				t.Fatal(err)
+			}
+		}
+		type snapshot struct {
+			order, attempt, reservation string
+			stock, events               int
+		}
+		read := func() snapshot {
+			var v snapshot
+			err := db.QueryRow(`SELECT o.status,a.status,r.status,v.stock_available,
+      (SELECT count(*) FROM commerce_events WHERE shop_id=o.shop_id)
+      FROM orders o JOIN payment_attempts a ON a.order_id=o.id AND a.shop_id=o.shop_id
+      JOIN order_items i ON i.order_id=o.id AND i.shop_id=o.shop_id
+      JOIN inventory_reservations r ON r.order_item_id=i.id AND r.shop_id=o.shop_id
+      JOIN product_variants v ON v.id=r.variant_id AND v.shop_id=o.shop_id
+      WHERE o.id=$1 AND o.shop_id=$2`, lateOrder, shop).Scan(&v.order, &v.attempt, &v.reservation, &v.stock, &v.events)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		before := read()
+		if before.order != "pending" || before.reservation != "held" {
+			t.Fatal(before)
+		}
+		enqueue(foreign)
+		(&request{Server: s, Request: httptest.NewRequest("POST", "/", nil), shop: foreign}).process("expire", lateOrder)
+		var tries int
+		if err := db.QueryRow("SELECT tries FROM jobs WHERE shop=$1 AND id=$2", foreign, job).Scan(&tries); err != nil || tries != 1 || read() != before {
+			t.Fatal("cross-shop expiry", err, tries, before, read())
+		}
+		run("expire", lateOrder)
+		after := read()
+		if after.order != "expired" || after.reservation != "released" || after.stock != before.stock+1 {
+			t.Fatal("expiry", before, after)
+		}
+		enqueue(shop)
+		run("expire", lateOrder)
+		if read() != after {
+			t.Fatal("duplicate release", after, read())
+		}
+	})
 	if _, e := db.Exec("UPDATE product_variants SET stock_available=0 WHERE shop_id=$1 AND id=$2", shop, variant); e != nil {
 		t.Fatal(e)
 	}
