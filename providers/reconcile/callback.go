@@ -41,13 +41,20 @@ type CallbackHost struct {
 	Check     func(ReturnEvidence) error
 }
 
+// Work derives the built-in worker action from durable evidence. The host
+// supplies the locked claim, outbound operation and settlement transaction.
+func (a Callback) Work(hasEvidence bool) payments.PaymentWork {
+	bound := a.Reference != ""
+	return payments.PaymentWork{Status: a.Status, BoundReference: bound, CanInquire: payments.CanPoll(a.Mode, bound, a.Receipt > 0), HasCallback: hasEvidence, VerifyWithoutReference: a.Mode == "digipay", ReplayLocalMock: a.Mode == "mock"}
+}
+
 func (a Callback) Run(method string, form, post url.Values, h CallbackHost) error {
 	for _, vs := range form {
 		if len(vs) != 1 {
 			return ErrInvalidReturn
 		}
 	}
-	work := payments.PaymentWork{Status: a.Status, BoundReference: a.Reference != "", CanInquire: payments.CanPoll(a.Mode, a.Reference != "", a.Receipt > 0)}
+	work := a.Work(false)
 	v := ReturnEvidence{Late: work.CanRecheck(), Fields: url.Values{}}
 	terminal := a.Status == "verified" || a.Status == "failed" && !v.Late
 	keep := func(keys ...string) {

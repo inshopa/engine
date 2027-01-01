@@ -60,11 +60,12 @@ func ZibalVerification(t *testing.T, db *sql.DB, amount int64, install func(http
 	check := func(state string, n int) {
 		t.Helper()
 		var got string
-		var charges, events int
+		var charges, events, consumed int
 		err := db.QueryRow(`SELECT status,(SELECT count(*) FROM verified_charges WHERE attempt_id=a.id),
+ (SELECT count(*) FROM inventory_reservations r JOIN order_items i ON i.id=r.order_item_id AND i.shop_id=r.shop_id WHERE i.shop_id=a.shop_id AND i.order_id=a.order_id AND r.status='consumed'),
  (SELECT count(*) FROM commerce_events WHERE shop_id=a.shop_id AND resource_id=a.order_id AND kind='order.paid')
- FROM payment_attempts a WHERE id=$1 AND expected_amount_irr=$2 AND provider_reference='777777'`, id, amount).Scan(&got, &charges, &events)
-		if err != nil || got != state || charges != n || events != n {
+ FROM payment_attempts a WHERE id=$1 AND expected_amount_irr=$2 AND provider_reference='777777'`, id, amount).Scan(&got, &charges, &consumed, &events)
+		if err != nil || got != state || charges != n || consumed != n || events != n {
 			t.Fatalf("state=%s charges=%d events=%d err=%v calls=%d/%d/%d", got, charges, events, err, starts, verifies, reads)
 		}
 	}
@@ -85,6 +86,7 @@ func ZibalVerification(t *testing.T, db *sql.DB, amount int64, install func(http
 	callback(id)
 	worker(id, true)
 	check("verified", 1)
+	t.Logf("zibal starts=%d charges=1 consumed=1 paid=1 checks=%d reads=%d", starts, verifies, reads)
 	if starts != 1 || verifies != 6 || reads != 6 {
 		t.Fatalf("start/verify/inquiry=%d/%d/%d", starts, verifies, reads)
 	}

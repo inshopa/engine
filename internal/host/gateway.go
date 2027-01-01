@@ -165,11 +165,7 @@ func (g Gateway) call(ctx context.Context, a operation, transport http.RoundTrip
 			return out, e
 		}
 		defer c.CloseIdleConnections()
-		expected, e := reconcile.ZibalInput(g.Merchant, a.Attempt, ref, a.Amount)
-		if e != nil {
-			return out, e
-		}
-		out.Outcome, err = reconcile.CheckZibal(ctx, c, expected)
+		out.Outcome, err = a.callback("").VerifyZibal(ctx, c, g.Merchant)
 	case "zarinpal":
 		out.Outcome, err = reconcile.Zarinpal(ctx, zarinpal.NewWithTransport(g.Sandbox, transport), g.Merchant, ref, a.Amount)
 	case "payping":

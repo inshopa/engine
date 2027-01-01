@@ -39,15 +39,11 @@ func (r *request) bindZibal(a operation, ref string, manual bool) error {
 		return e
 	}
 	defer c.CloseIdleConnections()
-	expected, e := reconcile.ZibalInput(g.Merchant, a.Attempt, ref, a.Amount)
-	if e != nil {
-		return invalid
-	}
-	proof, e := c.Inquiry(r.Context(), expected)
+	binding, e := a.callback("unknown").BindZibal(r.Context(), c, g.Merchant, ref, manual)
 	if e != nil {
 		return e
 	}
-	if reconcile.Reference(expected, proof, manual) != reconcile.Matched {
+	if binding != reconcile.Matched {
 		return conflict
 	}
 	return r.atomic(func() error {

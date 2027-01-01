@@ -174,9 +174,36 @@ func ZibalInput(merchant, attempt, reference string, amount int64) (zibal.Paymen
 	return zibal.Payment{Merchant: merchant, TrackID: n, OrderID: attempt, AmountIRR: amount}, nil
 }
 
-func CheckZibal(ctx context.Context, c interface {
+type ZibalVerifier interface {
 	Verify(context.Context, zibal.Payment) (zibal.Evidence, error)
-}, p zibal.Payment) (string, error) {
+}
+
+func (a Callback) VerifyZibal(ctx context.Context, c ZibalVerifier, merchant string) (string, error) {
+	p, err := ZibalInput(merchant, a.Attempt, a.Reference, a.Amount)
+	if err != nil {
+		return "", err
+	}
+	return CheckZibal(ctx, c, p)
+}
+
+func (a Callback) BindZibal(ctx context.Context, c interface {
+	Inquiry(context.Context, zibal.Payment) (zibal.Evidence, error)
+}, merchant, candidate string, requireVerified bool) (Binding, error) {
+	if a.Mode != "zibal" && a.Mode != "zibal_sandbox" || a.Reference != "" && a.Reference != candidate {
+		return Mismatch, zibal.ErrInput
+	}
+	p, err := ZibalInput(merchant, a.Attempt, candidate, a.Amount)
+	if err != nil {
+		return Mismatch, err
+	}
+	proof, err := c.Inquiry(ctx, p)
+	if err != nil {
+		return Unconfirmed, err
+	}
+	return Reference(p, proof, requireVerified), nil
+}
+
+func CheckZibal(ctx context.Context, c ZibalVerifier, p zibal.Payment) (string, error) {
 	v, e := c.Verify(ctx, p)
 	if e != nil && v.VerifyResult == 201 {
 		return "unknown", nil

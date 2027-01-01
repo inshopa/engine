@@ -185,12 +185,14 @@ func (r *request) load(key string) (operation, string, error) {
 	}
 	return a, status, nil
 }
+func (a operation) callback(status string) reconcile.Callback {
+	return reconcile.Callback{Mode: a.Provider, Attempt: a.Attempt, Amount: a.Amount, BankOrder: a.BankOrder, Status: status, Reference: a.Reference, Receipt: a.MellatReceipt}
+}
 func (a operation) work(status string, g Gateway) payments.PaymentWork {
-	canInquire := g.Inquiry
 	if g.Endpoint == "" {
-		canInquire = payments.CanPoll(a.Provider, a.Reference != "", a.MellatReceipt > 0)
+		return a.callback(status).Work(len(a.Return) > 0)
 	}
-	return payments.PaymentWork{Status: status, VerifyWithoutReference: a.Provider == "digipay" && g.Endpoint == "", HasCallback: len(a.Return) > 0, BoundReference: a.Reference != "", CanInquire: canInquire}
+	return payments.PaymentWork{Status: status, HasCallback: len(a.Return) > 0, BoundReference: a.Reference != "", CanInquire: g.Inquiry}
 }
 func (r *request) pay(key string) bool {
 	ctx := r.Context()
@@ -342,7 +344,7 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 	} else {
-		cb := reconcile.Callback{Mode: a.Provider, Attempt: key, Amount: a.Amount, BankOrder: a.BankOrder, Status: status, Reference: a.Reference, Receipt: a.MellatReceipt}
+		cb := a.callback(status)
 		e = cb.Run(req.Method, req.Form, req.PostForm, reconcile.CallbackHost{
 			BindZibal: func(ref string) error { return r.bindZibal(a, ref, false) },
 			Persist:   func(v reconcile.ReturnEvidence) error { return r.saveReturn(key, v) },
