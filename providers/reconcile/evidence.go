@@ -4,6 +4,9 @@ package reconcile
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
 	"strconv"
 
 	"inshopa.ir/engine/providers/payping"
@@ -35,10 +38,12 @@ func Zibal(p zibal.Payment, v zibal.Evidence) string {
 		if v.TrackID == p.TrackID && v.AmountIRR == p.AmountIRR && v.OrderID == p.OrderID && v.StatusKnown && v.Status == 1 {
 			return "success"
 		}
+		return "unknown"
 	case zibal.StateFailed:
-		if v.TrackID == p.TrackID {
+		if v.TrackID == p.TrackID && (v.AmountIRR == 0 || v.AmountIRR == p.AmountIRR) && (v.OrderID == "" || v.OrderID == p.OrderID) {
 			return "failed"
 		}
+		return "unknown"
 	case zibal.StatePending:
 	default:
 		return "unknown"
@@ -78,31 +83,129 @@ type PaypingClient interface {
 
 // Report is in rials, verification is in tomans.
 func Payping(ctx context.Context, c PaypingClient, token, code, attempt string, amount, receipt int64) (string, error) {
-	if receipt == 0 {
-		v, e := c.Report(ctx, token, code)
-		if e != nil || v.Code != code || v.ClientRefID != attempt || v.Amount != amount || v.Status == nil {
-			return "pending", e
-		}
-		switch *v.Status {
-		case 10, 30:
-			return "failed", nil
-		case 15, 25:
+	if !payping.ValidAmountIRR(amount) {
+		return "unknown", nil
+	}
+	verify := func(n int64) (bool, error) {
+		y, e := c.Verify(ctx, token, code, n, amount)
+		return e == nil && y.ClientRefID == attempt && y.Code == code && y.Amount == amount/10 && y.PaymentRefID == n, e
+	}
+	if receipt > 0 {
+		if ok, _ := verify(receipt); ok {
 			return "success", nil
-		case 5:
-			receipt, e = strconv.ParseInt(v.RefID, 10, 64)
-			if e != nil {
-				return "pending", nil
-			}
-		default:
-			return "pending", nil
 		}
 	}
-	if receipt <= 0 {
+	v, e := c.Report(ctx, token, code)
+	if e != nil {
+		return "", e
+	}
+	if v.Code != code || v.ClientRefID != attempt || v.Amount != amount || v.Status == nil {
 		return "pending", nil
 	}
-	y, e := c.Verify(ctx, token, code, receipt, amount)
-	if e == nil && y.ClientRefID == attempt && y.Code == code && y.Amount == amount/10 && y.PaymentRefID == receipt {
+	switch *v.Status {
+	case 10, 30:
+		return "failed", nil
+	case 15, 25:
 		return "success", nil
+	case 5:
+		n, err := strconv.ParseInt(v.RefID, 10, 64)
+		if err == nil && n > 0 && n != receipt {
+			ok, err := verify(n)
+			if err != nil {
+				return "", err
+			}
+			if ok {
+				return "success", nil
+			}
+		}
 	}
-	return "pending", e
+	return "pending", nil
+}
+
+var ErrWrongReference = errors.New("payment reference mismatch")
+var ErrInvalidReturn = errors.New("malformed payment callback")
+
+func Authority(form url.Values, saved string) error {
+	if len(form["Authority"]) > 1 {
+		return ErrInvalidReturn
+	}
+	if v := form.Get("Authority"); v != "" && v != saved {
+		return ErrWrongReference
+	}
+	return nil
+}
+
+// PaypingReceipt accepts either the original POST or filtered BFF fields.
+func PaypingReceipt(form, post url.Values, saved string) (int64, error) {
+	for _, k := range []string{"paymentCode", "paymentRefId", "status", "data"} {
+		if len(form[k]) > 1 {
+			return 0, ErrInvalidReturn
+		}
+	}
+	code, ref := form.Get("paymentCode"), form.Get("paymentRefId")
+	if raw := post.Get("data"); raw != "" && post.Get("status") == "1" {
+		var in struct {
+			Code string      `json:"paymentCode"`
+			Ref  json.Number `json:"paymentRefId"`
+		}
+		if code != "" || ref != "" || json.Unmarshal([]byte(raw), &in) != nil || in.Code == "" {
+			return 0, ErrInvalidReturn
+		}
+		code, ref = in.Code, in.Ref.String()
+	}
+	if code == "" && ref == "" {
+		return 0, nil
+	}
+	if saved == "" || code != saved {
+		return 0, ErrWrongReference
+	}
+	n, err := strconv.ParseInt(ref, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, ErrInvalidReturn
+	}
+	return n, nil
+}
+
+func ZibalInput(merchant, attempt, reference string, amount int64) (zibal.Payment, error) {
+	n, err := strconv.ParseInt(reference, 10, 64)
+	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != reference || amount <= 0 || attempt == "" {
+		return zibal.Payment{}, zibal.ErrInput
+	}
+	return zibal.Payment{Merchant: merchant, TrackID: n, OrderID: attempt, AmountIRR: amount}, nil
+}
+
+func CheckZibal(ctx context.Context, c interface {
+	Verify(context.Context, zibal.Payment) (zibal.Evidence, error)
+}, p zibal.Payment) (string, error) {
+	v, e := c.Verify(ctx, p)
+	if e != nil && v.VerifyResult == 201 {
+		return "unknown", nil
+	}
+	if e != nil {
+		return "", e
+	}
+	return Zibal(p, v), nil
+}
+
+// ZibalCandidate validates browser input only. A new reference still requires merchant inquiry.
+func ZibalCandidate(form url.Values, attempt, saved string) (string, error) {
+	if len(form["trackId"]) > 1 || len(form["orderId"]) > 1 {
+		return "", ErrInvalidReturn
+	}
+	if order := form.Get("orderId"); order != "" && order != attempt {
+		return "", ErrWrongReference
+	}
+	raw := form.Get("trackId")
+	if raw == "" {
+		return "", nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 {
+		return "", ErrWrongReference
+	}
+	ref := strconv.FormatInt(n, 10)
+	if saved != "" && saved != ref {
+		return ref, ErrWrongReference
+	}
+	return ref, nil
 }

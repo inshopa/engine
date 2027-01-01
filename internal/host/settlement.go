@@ -14,10 +14,13 @@ import (
 )
 
 func (r *request) settle(in p.Evidence) (bool, error) {
-	if !p.Final(in.Outcome) || in.Reference == "" {
+	if (!p.Final(in.Outcome) && in.Outcome != "unknown") || in.Reference == "" {
 		return false, invalid
 	}
-	return core.Settle(r.Context(), in, nil, func(ctx context.Context, op func(*request) error) error {
+	return core.Settle(r.Context(), in, func(ctx context.Context, id string) error {
+		_, err := r.DB.ExecContext(ctx, "UPDATE engine.payment_attempts SET status='unknown' WHERE shop_id=$1 AND id=$2 AND provider_reference=$3 AND expected_amount_irr=$4 AND status='pending'", r.scope, id, in.Reference, in.Amount)
+		return err
+	}, func(ctx context.Context, op func(*request) error) error {
 		return r.atomic(func() error { return op(r) })
 	})
 }

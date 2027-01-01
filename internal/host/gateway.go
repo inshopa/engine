@@ -71,6 +71,8 @@ func (g Gateway) valid(name string) bool {
 }
 
 type operation struct {
+	saveReceipt                                                                 func(int64) error
+	reject                                                                      func(string) error
 	Candidates                                                                  []url.Values `json:"-"`
 	Scope, GatewayID                                                            string       `json:"-"`
 	Shop, Provider, Attempt, Order, Operation, OperationID, Reference, Callback string
@@ -143,40 +145,44 @@ func (g Gateway) call(ctx context.Context, a operation, transport http.RoundTrip
 			return out, e
 		}
 		defer c.CloseIdleConnections()
-		n, e := strconv.ParseInt(ref, 10, 64)
+		expected, e := reconcile.ZibalInput(g.Merchant, a.Attempt, ref, a.Amount)
 		if e != nil {
 			return out, e
 		}
-		expected := zibal.Payment{Merchant: g.Merchant, AmountIRR: a.Amount, TrackID: n, OrderID: a.Attempt}
-		x, e := c.Verify(ctx, expected)
-		if e != nil {
-			return out, e
-		}
-		out.Outcome = reconcile.Zibal(expected, x)
+		out.Outcome, err = reconcile.CheckZibal(ctx, c, expected)
 	case "zarinpal":
 		out.Outcome, err = reconcile.Zarinpal(ctx, zarinpal.NewWithTransport(g.Sandbox, transport), g.Merchant, ref, a.Amount)
 	case "payping":
-		out.Outcome, err = reconcile.Payping(ctx, payping.Client{Transport: transport}, g.Merchant, ref, a.Attempt, a.Amount, 0)
-	case "snapppay":
-		s, e := (snapppay.Client{Transport: transport}).Login(ctx, snapppay.ServiceURL(g.BaseURL), g.Snapp)
+		receipt, e := reconcile.PaypingReceipt(a.Return, nil, ref)
 		if e != nil {
 			return out, e
 		}
+		out.Outcome, err = reconcile.Payping(ctx, payping.Client{Transport: transport}, g.Merchant, ref, a.Attempt, a.Amount, receipt)
+	case "snapppay":
 		valid := snapppay.ValidReturn(a.Return, a.Attempt, a.Amount) && a.Return.Get("state") == "OK"
-		out.Outcome, err = s.Outcome(ctx, ref, snapppay.TransactionID(a.Attempt), valid, a.InquiryOnly)
+		out.Outcome, err = reconcile.CheckSnapp(ctx, snapppay.Client{Transport: transport}, snapppay.ServiceURL(g.BaseURL), g.Snapp, ref, a.Attempt, valid, a.InquiryOnly)
 	case "torobpay":
-		out.Outcome, err = (torobpay.Client{Transport: transport}).Outcome(ctx, g.Torob, ref, a.Amount, a.InquiryOnly)
+		out.Outcome, err = reconcile.CheckTorob(ctx, torobpay.Client{Transport: transport}, g.Torob, ref, a.Amount, a.InquiryOnly)
 	case "digipay":
 		for _, candidate := range a.Candidates {
 			code, valid := reconcile.DigiTracking(candidate, a.Attempt, a.Amount)
 			if !valid {
 				continue
 			}
-			err = (digipay.Client{Transport: transport}).Verify(ctx, g.Digi, a.Attempt, code, a.Amount)
-			if err == nil {
+			verified, e := reconcile.CheckDigi(ctx, digipay.Client{Transport: transport}, g.Digi, a.Attempt, code, a.Amount)
+			if e != nil {
+				err = e
+				continue
+			}
+			if verified {
 				out.Reference = code
 				out.Outcome = "success"
-				break
+				return out, nil
+			}
+			if a.reject != nil {
+				if e := a.reject(code); e != nil {
+					return out, e
+				}
 			}
 		}
 	case "bale", "saman":
@@ -192,28 +198,10 @@ func (g Gateway) bank(ctx context.Context, a operation, c bankipg.Client) (resul
 		return result{}, bindErr
 	}
 	out := result{Reference: a.Reference, Amount: a.Amount, Outcome: "pending"}
+	check := reconcile.BankCheck{Payment: p, Mode: a.Provider, Reference: a.Reference, Receipt: a.MellatReceipt, Candidates: a.Candidates, Save: a.saveReceipt}
+	gbank := reconcile.BankCredentials{Merchant: g.Merchant, Sadad: g.Sadad, Dorsa: g.Dorsa, Mellat: g.Mellat, IranKish: g.IranKish}
 	var err error
-	var ok bool
-	switch a.Provider {
-	case "parsian":
-		ok, err = c.ParsianVerify(ctx, g.Merchant, a.Reference, p)
-	case "sadad":
-		ok, err = c.SadadVerify(ctx, g.Sadad, a.Reference, p)
-	case "pasargad":
-		out.Outcome, err = c.DorsaOutcome(ctx, g.Dorsa, p, a.Reference)
-	case "irankish":
-		out.Outcome, err = c.IranKishOutcome(ctx, g.IranKish, p, a.Reference)
-	case "behpardakht":
-		if a.MellatReceipt <= 0 {
-			return out, nil
-		}
-		ok, err = c.MellatSettle(ctx, g.Mellat, p.OrderID, a.MellatReceipt)
-	default:
-		return out, invalid
-	}
-	if ok && err == nil {
-		out.Outcome = "success"
-	}
+	out.Outcome, err = check.Check(ctx, c, gbank)
 	return out, err
 }
 

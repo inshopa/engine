@@ -23,6 +23,7 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 	var aid, oid string
 	starts, verifies, deliveries := 0, 0, 0
 	var first string
+	rejected := 0
 	s.paymentTransport = paymentTransport(func(req *http.Request) (*http.Response, error) {
 		response := `{"result":{"status":0}}`
 		switch req.URL.Path {
@@ -46,7 +47,8 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 				t.Fatal(in.BasketDetailsDto)
 			}
 			early := url.Values{"type": {"13"}, "result": {"SUCCESS"}, "providerId": {aid}, "amount": {"10100"}, "trackingCode": {tracking}}
-			for range 2 {
+			for _, candidate := range []string{"987654321", tracking, tracking} {
+				early.Set("trackingCode", candidate)
 				r := httptest.NewRequest("POST", "/return/"+shop+"/"+aid, strings.NewReader(early.Encode()))
 				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 				w := httptest.NewRecorder()
@@ -57,6 +59,14 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 			}
 			response = `{"result":{"status":0},"ticket":"v2:example","redirectUrl":"https://www.mydigipay.com/web-pay/tgs/v2:example"}`
 		case "/digipay/api/purchases/verify":
+			var body map[string]string
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body["trackingCode"] == "987654321" {
+				rejected++
+				return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+			}
 			verifies++
 			if verifies == 1 {
 				return nil, io.ErrUnexpectedEOF
@@ -127,6 +137,9 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 	check("")
 	run("payment")
 	check(tracking)
+	if rejected != 1 {
+		t.Fatal("rejected candidate checks", rejected)
+	}
 	callback("10100", 200)
 	for _, state := range []string{"pending", "delivered"} {
 		ref := ""

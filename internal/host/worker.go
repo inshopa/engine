@@ -137,7 +137,7 @@ func (r *request) load(key string) (operation, string, error) {
 	a := operation{Attempt: key, Shop: r.shop}
 	var details []byte
 	var status, fingerprint string
-	e := r.DB.QueryRowContext(r.Context(), `SELECT a.shop_id,a.gateway_version_id,a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),o.total_irr,a.details,g.fingerprint,a.callback_url,coalesce(a.bank_order_id,0),coalesce(a.mellat_sale_reference_id,0)
+	e := r.DB.QueryRowContext(r.Context(), `SELECT a.shop_id,a.gateway_version_id,a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),a.expected_amount_irr,a.details,g.fingerprint,a.callback_url,coalesce(a.bank_order_id,0),coalesce(a.mellat_sale_reference_id,0)
  FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Scope, &a.GatewayID, &a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &details, &fingerprint, &a.Callback, &a.BankOrder, &a.MellatReceipt)
 	if e != nil {
 		return a, status, e
@@ -168,6 +168,9 @@ func (r *request) load(key string) (operation, string, error) {
 	a.Return = d.Return
 	if g.Endpoint == "" && (a.Provider == "digipay" || a.Provider == "behpardakht") {
 		for _, candidate := range d.Candidates {
+			if len(candidate) == 0 {
+				continue
+			}
 			if a.Provider == "behpardakht" {
 				if _, ok := reconcile.MellatReceipt(candidate, a.BankOrder, a.Reference, a.MellatReceipt); !ok {
 					continue
@@ -243,31 +246,10 @@ func (r *request) executePayment(key, status string, g Gateway, a operation) boo
 	ctx := r.Context()
 	a.OperationID = key
 	a.InquiryOnly = status == "failed"
-	if a.Provider == "behpardakht" && g.Endpoint == "" && a.Operation != "start" && a.MellatReceipt == 0 {
-		var receipt int64
-		for _, candidate := range a.Candidates {
-			value, valid := reconcile.MellatReceipt(candidate, a.BankOrder, a.Reference, 0)
-			if !valid {
-				continue
-			}
-			ok, err := (bankipg.Client{Transport: r.paymentTransport}).MellatVerify(ctx, g.Mellat, a.BankOrder, value)
-			if err != nil {
-				return false
-			}
-			if ok {
-				receipt = value
-				break
-			}
-		}
-		if receipt == 0 {
-			return false
-		}
-		// Commit independently before Settle. A lost settlement reply must
-		// resume from this receipt without verifying the payment again.
-		if commercepg.New(r.DB).SaveMellatReceipt(ctx, a.Scope, key, a.Reference, receipt) != nil {
-			return false
-		}
-		a.MellatReceipt = receipt
+	a.saveReceipt = func(n int64) error { return commercepg.New(r.DB).SaveMellatReceipt(ctx, a.Scope, key, a.Reference, n) }
+	a.reject = func(code string) error {
+		_, err := r.DB.ExecContext(ctx, `UPDATE engine.payment_attempts SET details=jsonb_set(details,'{candidates}',(details->'candidates')||jsonb_build_object($3::text,'{}'::jsonb)) WHERE shop_id=$1 AND id=$2 AND status IN ('pending','unknown')`, a.Scope, key, code)
+		return err
 	}
 	if a.Operation == "start" && g.Endpoint == "" {
 		switch a.Provider {
@@ -303,11 +285,13 @@ func (r *request) executePayment(key, status string, g Gateway, a operation) boo
 			return true
 		}
 	}
-	if payments.Final(v.Outcome) {
-		ok, e := r.settle(payments.Evidence{AttemptID: key, Reference: v.Reference, Amount: v.Amount, Outcome: v.Outcome})
-		return e == nil && ok
+	if g.Endpoint != "" && !payments.Final(v.Outcome) {
+		return false
 	}
-	return false
+	ok, e := payments.Verification(v.Outcome, nil, func(outcome string) (bool, error) {
+		return r.settle(payments.Evidence{AttemptID: key, Reference: v.Reference, Amount: v.Amount, Outcome: outcome})
+	})
+	return e == nil && ok
 }
 func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 	shop, key := req.PathValue("shop"), req.PathValue("id")
@@ -382,6 +366,26 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	fields := req.Form
+	if r.config.Gateways[a.Provider].Endpoint == "" {
+		switch a.Provider {
+		case "zarinpal":
+			if reconcile.Authority(req.Form, a.Reference) != nil {
+				respond(w, nil, invalid)
+				return
+			}
+		case "payping":
+			n, err := reconcile.PaypingReceipt(req.Form, req.PostForm, a.Reference)
+			if err != nil {
+				respond(w, nil, invalid)
+				return
+			}
+			fields = url.Values{}
+			if n > 0 {
+				fields.Set("paymentCode", a.Reference)
+				fields.Set("paymentRefId", fmt.Sprint(n))
+			}
+		}
+	}
 	if r.config.Gateways[a.Provider].Endpoint == "" {
 		var names []string
 		switch a.Provider {

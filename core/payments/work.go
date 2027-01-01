@@ -1,6 +1,9 @@
 package payments
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // An initiation claim is persisted as unknown before the provider call.
 // Only the local deterministic mock can safely repeat that call.
@@ -135,4 +138,20 @@ func InstallmentStep(remote string, allowVerify, inquiryOnly bool) string {
 		return "invalid"
 	}
 	return "wait"
+}
+
+// Verification only persists definitive results and explicit ambiguity.
+// Waiting and transport failures leave existing evidence untouched.
+func Verification(outcome string, err error, apply func(string) (bool, error)) (bool, error) {
+	if err != nil {
+		return false, err
+	}
+	switch outcome {
+	case "success", "failed", "unknown":
+		return apply(outcome)
+	case "", "pending":
+		return false, nil
+	default:
+		return false, errors.New("invalid verification outcome")
+	}
 }

@@ -2,7 +2,6 @@ package host
 
 import (
 	"net/url"
-	"strconv"
 
 	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/core/payments"
@@ -13,22 +12,17 @@ import (
 // A callback may supply a candidate after a lost initiation response.
 // Only an inquiry from the shop's merchant account can bind that ID.
 func (r *request) zibalReference(a operation, status string, form url.Values, manual bool) error {
-	if order := form.Get("orderId"); order != "" && order != a.Attempt {
-		return invalid
-	}
-	raw := form.Get("trackId")
-	if raw == "" && a.Reference != "" && !manual {
-		return nil
-	}
-	n, e := strconv.ParseInt(raw, 10, 64)
-	if e != nil || n <= 0 {
-		return invalid
-	}
-	ref := strconv.FormatInt(n, 10)
-	if a.Reference != "" {
-		if a.Reference != ref {
+	ref, e := reconcile.ZibalCandidate(form, a.Attempt, a.Reference)
+	if e != nil {
+		if ref != "" && e == reconcile.ErrWrongReference {
 			return conflict
 		}
+		return invalid
+	}
+	if ref == "" && (manual || a.Reference == "") {
+		return invalid
+	}
+	if a.Reference != "" {
 		return nil
 	}
 	if status != "unknown" {
@@ -43,7 +37,10 @@ func (r *request) zibalReference(a operation, status string, form url.Values, ma
 		return e
 	}
 	defer c.CloseIdleConnections()
-	expected := zibal.Payment{Merchant: g.Merchant, TrackID: n, AmountIRR: a.Amount, OrderID: a.Attempt}
+	expected, e := reconcile.ZibalInput(g.Merchant, a.Attempt, ref, a.Amount)
+	if e != nil {
+		return invalid
+	}
 	proof, e := c.Inquiry(r.Context(), expected)
 	if e != nil {
 		return e
