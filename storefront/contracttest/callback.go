@@ -1,9 +1,13 @@
 package contracttest
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -127,15 +131,31 @@ func WalletHeld(t *testing.T, db *sql.DB, id string) {
 	Review(t, db, shop, id, "bale")
 }
 
-// PaypingProbe verifies a second, unresolved receipt cannot displace the
-// original. The newest candidate fails even on the successful recovery pass.
-func PaypingProbe(t *testing.T, call int, id int64) bool {
+// PaypingProbe returns actual wire responses. Only call six contradicts
+// candidate 789. Incomplete successes leave both candidates recoverable.
+func PaypingProbe(t *testing.T, call int, id int64, code, attempt string, toman int64) (*http.Response, error) {
 	t.Helper()
 	want := []int64{456, 789, 456, 789, 456, 789, 456}
 	if call < 1 || call > len(want) || want[call-1] != id {
 		t.Fatalf("Verify #%d unexpected receipt %d", call, id)
 	}
-	return call == len(want)
+	var body string
+	switch call {
+	case 1, 5:
+		return nil, context.DeadlineExceeded
+	case 2:
+		body = "{}"
+	case 3:
+		body = "null"
+	case 4:
+		body = fmt.Sprintf(`{"code":%q,"clientRefId":%q,"amount":%d}`, code, attempt, toman)
+	case 6, 7:
+		if call == 6 {
+			toman++
+		}
+		body = fmt.Sprintf(`{"paymentRefId":%d,"code":%q,"clientRefId":%q,"amount":%d}`, id, code, attempt, toman)
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
 func LostPayping(t *testing.T, db *sql.DB, id string, send func(string), work func(), counts func() Calls) {
@@ -154,6 +174,10 @@ func LostPayping(t *testing.T, db *sql.DB, id string, send func(string), work fu
 	}
 	work()
 	PaymentReplay(t, db, id, true, func() { send("") })
+	var kept bool
+	if err := db.QueryRow("SELECT payping_candidates=ARRAY[456]::bigint[] AND status='verified' FROM payment_attempts WHERE id=$1", id).Scan(&kept); err != nil || !kept {
+		t.Fatal("incorrect candidate retirement", kept, err)
+	}
 	counts().Expect(t, "recovered PayPing", Calls{Start: 1, Verify: 7, Read: 3})
 }
 

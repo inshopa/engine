@@ -695,9 +695,7 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 				if json.NewDecoder(req.Body).Decode(&body) != nil {
 					p.t.Fatal("wrong receipt")
 				}
-				if contracttest.PaypingProbe(p.t, p.verifies, body.PaymentRefID) {
-					p.state = "paid"
-				}
+				return contracttest.PaypingProbe(p.t, p.verifies, body.PaymentRefID, code, p.aid, 1010)
 			}
 			if p.state == "paid" {
 				return reply(fmt.Sprintf(`{"paymentRefId":456,"code":%q,"clientRefId":%q,"amount":1010}`, code, p.aid))

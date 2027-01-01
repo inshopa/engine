@@ -35,10 +35,7 @@ func (c *ping) RoundTrip(req *http.Request) (*http.Response, error) {
 		if json.NewDecoder(req.Body).Decode(&input) != nil {
 			c.t.Fatal("invalid body")
 		}
-		if !shared.PaypingProbe(c.t, c.Verify, input.PaymentRefID) {
-			return nil, context.DeadlineExceeded
-		}
-		body = fmt.Sprintf(`{"paymentRefId":456,"code":%q,"clientRefId":%q,"amount":1010}`, pingCode, c.id)
+		return shared.PaypingProbe(c.t, c.Verify, input.PaymentRefID, pingCode, c.id, 1010)
 	case "/v3/report/" + pingCode:
 		c.Read++
 		if c.Read == 1 {

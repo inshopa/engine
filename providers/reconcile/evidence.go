@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 
 	"inshopa.ir/engine/providers/payping"
 	"inshopa.ir/engine/providers/zarinpal"
@@ -91,7 +92,15 @@ func Payping(ctx context.Context, c PaypingClient, token, code, attempt string, 
 	}
 	verify := func(n int64) (bool, error) {
 		y, e := c.Verify(ctx, token, code, n, amount)
-		return e == nil && y.ClientRefID == attempt && y.Code == code && y.Amount == amount/10 && y.PaymentRefID == n, e
+		if e != nil {
+			return false, e
+		}
+		// A successful HTTP exchange can contain null or a partial object.
+		// Missing proof cannot contradict the saved candidate.
+		if strings.TrimSpace(y.ClientRefID) == "" || strings.TrimSpace(y.Code) == "" || y.Amount <= 0 || y.PaymentRefID <= 0 {
+			return false, errors.New("incomplete PayPing verification")
+		}
+		return y.ClientRefID == attempt && y.Code == code && y.Amount == amount/10 && y.PaymentRefID == n, nil
 	}
 	for _, receipt := range receipts {
 		ok, err := verify(receipt)
