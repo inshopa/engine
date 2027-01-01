@@ -19,4 +19,22 @@ amount of the retry and the unchanged quantity of the original reservation.
 TestMellat saves the verified receipt before settlement, loses the first
 settlement response and reopens the database. It resumes settlement without
 another verification. Both recovery tests count starts, charges, consumed
-reservations and paid events separately. The independent consumer is sequential.
+reservations and paid events separately. The first two scenarios are sequential.
+
+The example supplies a claim, persistence and a transaction boundary to
+`commercepg.Store.ExecutePayment`. Engine selects the provider operation and
+interprets its result. The host resolves the original account, provides transport
+and schedules work. The sample uses a local replacement for the Engine module.
+
+- TestOverlappingRecovery opens a second connection during Zibal verification.
+  Only the executor holding the PostgreSQL advisory lock can check the attempt.
+- TestEarlyReceipts stores three Mellat candidates before the token arrives.
+  A restart reloads them, and a lost settlement response does not trigger a
+  second verification of the confirmed receipt.
+- TestPaypingLost retains the receipt through an inconclusive report and an
+  empty return. TestTrackingRecovery separates DigiPay tracking codes from
+  the purchase ticket and retries only unresolved evidence.
+- TestGatewayModes checks mode selection for 13 providers. The example runs
+  purchase recovery for the four providers above. Other provider transports,
+  bot authentication, dashboards and production job leases belong to the
+  integration suites or the deploying host.

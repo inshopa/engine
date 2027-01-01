@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"fmt"
+
+	shared "inshopa.ir/engine/providers/reconcile/contracttest"
 	"io"
 	"net/url"
 	"os"
@@ -82,6 +84,7 @@ func (store) Resolution(context.Context, string, string) error {
 }
 
 type fixture struct {
+	reject func(string) error
 	*testing.T
 	db   *sql.DB
 	mode string
@@ -187,31 +190,26 @@ func (f fixture) load() r.Callback {
 	f.must(f.db.QueryRow("SELECT id,provider_mode,status,expected_amount_irr,coalesce(provider_reference,''),coalesce(bank_order_id,0),coalesce(mellat_sale_reference_id,0) FROM payment_attempts WHERE id=$1", f.key.AttemptID).Scan(&a.Attempt, &a.Mode, &a.Status, &a.Amount, &a.Reference, &a.BankOrder, &a.Receipt))
 	return a
 }
-func (f fixture) run(hasEvidence bool, start func(r.Start) (p.StartResult, error), check func(r.Callback) (string, error)) error {
+func (f fixture) run(g r.Account, clients r.Clients, candidates []url.Values) error {
 	ctx := f.Context()
 	a := f.load()
-	w := a.Work(hasEvidence)
-	w.Claim = func() (bool, error) {
+	if g.Mode.Name == "" {
+		g.Mode = mustMode(f.T, a.Mode)
+	}
+	x := r.Execution{Shop: shop, Account: g, Clients: clients, Attempt: a, Order: f.key.OrderID, URL: target}
+	x.Receipts.Candidates = candidates
+	x.Receipts.Reject = f.reject
+	claim := func() (bool, error) {
 		return core.Run(ctx, f.within, func(ctx context.Context, s store) (bool, error) {
 			return pg.ClaimStart(ctx, s.tx, f.key, version, a.Amount, false, func() (bool, error) { return true, nil })
 		})
 	}
-	_, err := w.Execute(p.Cycle{
-		Claim: w.Claim,
-		Submit: func() (p.StartResult, error) {
-			return start(r.Start{Attempt: a.Attempt, Order: f.key.OrderID, Amount: a.Amount, BankOrder: a.BankOrder, Callback: target})
-		},
+	_, err := pg.New(f.db).ExecutePayment(ctx, x, p.Cycle{Claim: claim,
 		Save: func(v p.StartResult) error {
 			return f.within(ctx, func(s store) error { _, err := pg.SaveStart(ctx, s.tx, f.key, v, false); return err })
 		},
-		Check: func(string) (p.Evidence, error) {
-			outcome, err := check(a)
-			return p.Evidence{AttemptID: a.Attempt, Reference: a.Reference, Amount: a.Amount, Outcome: outcome}, err
-		},
 		Apply: func(v p.Evidence) (bool, error) {
-			return core.Settle(ctx, v, func(ctx context.Context, id string) error {
-				return pg.New(f.db).MarkUnknown(ctx, p.MarkUnknownInput{AttemptID: id})
-			}, f.within)
+			return core.Settle(ctx, v, f.within)
 		},
 	})
 	return err
@@ -242,11 +240,25 @@ func (z *zibalFake) Verify(_ context.Context, in zibal.Payment) (zibal.Evidence,
 	}
 	return zibal.Evidence{State: zibal.StateVerified, Status: 1, StatusKnown: true, TrackID: 77, OrderID: in.OrderID, AmountIRR: 10100}, nil
 }
+func TestGatewayModes(t *testing.T) {
+	shared.GatewayModes(t, func(t *testing.T, provider string, test bool) (string, string) {
+		m, ok := p.ResolveMode(provider, test, false)
+		if !ok {
+			return "", ""
+		}
+		saved, ok := p.BuiltinMode(m.Name)
+		if !ok || saved != m {
+			t.Fatal("mode did not round trip")
+		}
+		return m.Name, saved.Name
+	})
+	shared.Preflight(t)
+}
 func TestZibal(t *testing.T) {
 	f := purchase(t, "zibal")
 	z := new(zibalFake)
 	run := func() error {
-		return f.run(false, func(in r.Start) (p.StartResult, error) { return in.Zibal(t.Context(), z, "merchant") }, func(a r.Callback) (string, error) { return a.VerifyZibal(t.Context(), z, "merchant") })
+		return f.run(r.Account{BankCredentials: r.BankCredentials{Merchant: "merchant"}}, r.Clients{Zibal: z}, nil)
 	}
 	f.must(run())
 	f.assert("pending", z.starts, 0)
@@ -256,6 +268,7 @@ func TestZibal(t *testing.T) {
 	f.must(run())
 	f.must(run())
 	f.assert("verified", z.starts, 1)
+	shared.Settled(t, f.db, f.key.AttemptID, func(v p.Evidence) (bool, error) { return core.Settle(t.Context(), v, f.within) })
 	if z.checks != 2 {
 		t.Fatal(z.checks)
 	}

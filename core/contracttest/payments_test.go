@@ -26,7 +26,7 @@ func (*ledger) LockVerificationOrder(context.Context, payments.LockVerificationO
 	return payments.LockVerificationOrderRecord{Status: "pending", ExpiresAt: instant.Add(time.Second)}, nil
 }
 func (l *ledger) LockAttemptAmount(context.Context, payments.LockAttemptAmountInput) (payments.LockAttemptAmountRecord, error) {
-	v := payments.LockAttemptAmountRecord{ExpectedAmountIrr: 125}
+	v := payments.LockAttemptAmountRecord{ExpectedAmountIrr: 125, Status: "pending"}
 	if l.recorded {
 		v.Status = "verified"
 	}
@@ -50,12 +50,16 @@ func (l *ledger) ConsumeReservations(context.Context, payments.ConsumeReservatio
 func (*ledger) AcceptPayment(context.Context, payments.AcceptPaymentInput) error { return nil }
 func (l *ledger) Paid(context.Context, string, string, string) error             { l.paid++; return nil }
 func (*ledger) Verified(context.Context, string, string, string, int64) error    { return nil }
+func (l *ledger) MarkUnknown(context.Context, payments.MarkUnknownInput) error {
+	l.unknown++
+	return nil
+}
 func TestSettlement(t *testing.T) {
 	l := &ledger{}
 	txs := 0
 	apply := func(state string) (bool, error) {
-		return core.Settle(context.Background(), payments.Evidence{AttemptID: "a", Amount: 125, Outcome: state},
-			func(context.Context, string) error { l.unknown++; return nil },
+		return core.Settle(context.Background(), payments.Evidence{AttemptID: "a", Reference: "reference", Amount: 125, Outcome: state},
+
 			func(_ context.Context, f func(*ledger) error) error { txs++; return f(l) })
 	}
 	for _, state := range []string{"unknown", "pending"} {
@@ -63,8 +67,8 @@ func TestSettlement(t *testing.T) {
 			t.Fatal(done, e)
 		}
 	}
-	if txs != 0 || l.unknown != 1 {
-		t.Fatal("unconfirmed payment entered settlement")
+	if txs != 1 || l.unknown != 1 {
+		t.Fatal("uncertain payment did not use the settlement lock")
 	}
 	for range 2 {
 		if done, e := apply("success"); !done || e != nil {

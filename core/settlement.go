@@ -10,16 +10,11 @@ import (
 
 // Settle receives verified provider evidence. Pending and unknown callbacks
 // cannot initiate a payment or consume reservations.
-func Settle[T payments.Settlement](ctx context.Context, in payments.Evidence, unresolved func(context.Context, string) error, within Within[T]) (bool, error) {
+func Settle[T payments.Settlement](ctx context.Context, in payments.Evidence, within Within[T]) (bool, error) {
 	switch in.Outcome {
 	case "pending":
 		return false, nil
-	case "unknown":
-		if unresolved == nil {
-			return false, nil
-		}
-		return false, unresolved(ctx, in.AttemptID)
-	case "success", "failed":
+	case "unknown", "success", "failed":
 	default:
 		return false, fault.Conflict
 	}
@@ -34,7 +29,7 @@ func settle(ctx context.Context, s payments.Settlement, in payments.Evidence) (b
 	if err != nil {
 		return false, err
 	}
-	order, err := s.LockVerificationOrder(ctx, payments.LockVerificationOrderInput{OrderID: orderID})
+	order, err := s.LockVerificationOrder(ctx, payments.LockVerificationOrderInput{OrderID: orderID, ShopID: in.ShopID})
 	if err != nil {
 		return false, err
 	}
@@ -42,10 +37,25 @@ func settle(ctx context.Context, s payments.Settlement, in payments.Evidence) (b
 	if err != nil {
 		return false, err
 	}
-	if attempt.Status == "verified" {
-		if attempt.Provider == "bale" && attempt.ProviderReference.String != in.Reference {
-			return false, fault.Conflict
+	if (in.OrderID != "" && orderID != in.OrderID) || (in.ShopID != "" && order.ShopID != in.ShopID) {
+		return false, fault.Conflict
+	}
+	if in.Reference == "" && in.Outcome != "unknown" {
+		return false, fault.Conflict
+	}
+	// The purchase ticket and the final DigiPay tracking code are distinct.
+	// Bale supplies its receipt only after an authenticated bot submission.
+	if attempt.ProviderReference.Valid && attempt.ProviderReference.String != in.Reference &&
+		!(attempt.Status != "verified" && in.Outcome == "success" && (attempt.Provider == "digipay" || attempt.Provider == "bale")) {
+		return false, fault.Conflict
+	}
+	if in.Outcome == "unknown" || in.Amount != attempt.ExpectedAmountIrr {
+		if attempt.Status != "pending" {
+			return false, nil
 		}
+		return false, s.MarkUnknown(ctx, payments.MarkUnknownInput{AttemptID: aid})
+	}
+	if attempt.Status == "verified" {
 		recorded, err := s.ChargeRecorded(ctx, payments.ChargeRecordedInput{AttemptID: aid})
 		if err != nil || recorded || in.Outcome != "success" {
 			return recorded, err
@@ -55,9 +65,6 @@ func settle(ctx context.Context, s payments.Settlement, in payments.Evidence) (b
 	if in.Outcome == "failed" {
 		err = s.MarkFailedReference(ctx, payments.MarkFailedReferenceInput{Reference: ref, AttemptID: aid})
 		return err == nil, err
-	}
-	if in.Amount != attempt.ExpectedAmountIrr {
-		return false, s.MarkUnknown(ctx, payments.MarkUnknownInput{AttemptID: aid})
 	}
 	disposition, err := payments.Disposition(ctx, s, orderID, aid, order)
 	if err != nil {

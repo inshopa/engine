@@ -10,12 +10,7 @@ import (
 	"inshopa.ir/engine/providers/reconcile"
 )
 
-type Basket struct {
-	Phone       string
-	Destination orders.Destination
-	Shipping    int64
-	Lines       []reconcile.Line
-}
+type Basket = reconcile.Basket
 
 // PaymentBasket uses only committed purchase data. The category fallback belongs
 // to the selected gateway version and can differ on a new attempt.

@@ -126,7 +126,7 @@ SELECT EXISTS(SELECT 1 FROM verified_charges WHERE attempt_id=sqlc.arg(attempt_i
 UPDATE payment_attempts SET status='failed',provider_reference=sqlc.arg(reference) WHERE id=sqlc.arg(attempt_id) AND status<>'verified';
 
 -- name: PaymentMarkUnknown :exec
-UPDATE payment_attempts SET status='unknown' WHERE id=sqlc.arg(attempt_id);
+UPDATE payment_attempts SET status='unknown' WHERE id=sqlc.arg(attempt_id) AND status='pending';
 
 -- name: CommerceExpireOrder :exec
 WITH closed AS (UPDATE orders SET status='expired' WHERE orders.id=sqlc.arg(order_id) RETURNING orders.shop_id,orders.id)

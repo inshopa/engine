@@ -175,9 +175,8 @@ func (r *request) load(key string) (operation, string, error) {
 	a := operation{Attempt: key, Shop: r.shop}
 	var details []byte
 	var status, fingerprint string
-	var ping int64
-	e := r.DB.QueryRowContext(r.Context(), `SELECT a.shop_id,a.gateway_version_id,a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),a.expected_amount_irr,a.details,g.fingerprint,a.callback_url,coalesce(a.bank_order_id,0),coalesce(a.mellat_sale_reference_id,0),coalesce(a.payping_candidate,0)
- FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Scope, &a.GatewayID, &a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &details, &fingerprint, &a.Callback, &a.BankOrder, &a.MellatReceipt, &ping)
+	e := r.DB.QueryRowContext(r.Context(), `SELECT a.shop_id,a.gateway_version_id,a.provider,a.provider_mode,a.order_id,a.status,coalesce(a.provider_reference,''),a.expected_amount_irr,a.details,g.fingerprint,a.callback_url,coalesce(a.bank_order_id,0),coalesce(a.mellat_sale_reference_id,0)
+ FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Scope, &a.GatewayID, &a.Provider, &a.Mode, &a.Order, &status, &a.Reference, &a.Amount, &details, &fingerprint, &a.Callback, &a.BankOrder, &a.MellatReceipt)
 	if e != nil {
 		return a, status, e
 	}
@@ -196,9 +195,6 @@ func (r *request) load(key string) (operation, string, error) {
 		return a, status, invalid
 	}
 	a.Return = d.Return
-	if g.Endpoint == "" && a.Provider == "payping" && ping > 0 {
-		a.Return = url.Values{"paymentCode": {a.Reference}, "paymentRefId": {fmt.Sprint(ping)}}
-	}
 	if g.Endpoint == "" && payments.ReceiptCandidates(a.Provider) {
 		for _, key := range slices.Sorted(maps.Keys(d.Candidates)) {
 			candidate := d.Candidates[key]
@@ -219,12 +215,9 @@ func (r *request) load(key string) (operation, string, error) {
 	return a, status, nil
 }
 func (a operation) callback(status string) reconcile.Callback {
-	return reconcile.Callback{Mode: a.Provider, Attempt: a.Attempt, Amount: a.Amount, BankOrder: a.BankOrder, Status: status, Reference: a.Reference, Receipt: a.MellatReceipt}
+	return reconcile.Callback{Mode: a.Mode, Attempt: a.Attempt, Amount: a.Amount, BankOrder: a.BankOrder, Status: status, Reference: a.Reference, Receipt: a.MellatReceipt}
 }
-func (a operation) work(status string, g Gateway) payments.PaymentWork {
-	if g.Endpoint == "" {
-		return a.callback(status).Work(len(a.Return) > 0)
-	}
+func (a operation) customWork(status string, g Gateway) payments.PaymentWork {
 	return payments.PaymentWork{Status: status, HasCallback: len(a.Return) > 0, BoundReference: a.Reference != "", CanInquire: g.Inquiry}
 }
 func (r *request) pay(key string) bool {
@@ -234,15 +227,7 @@ func (r *request) pay(key string) bool {
 		return false
 	}
 	g := r.config.Gateways[a.Provider]
-	work := a.work(status, g)
-	if status == "pending" && (a.Provider == "bale" || a.Provider == "saman") {
-		return true
-	}
-	run := func(operation string) (bool, error) {
-		a.Operation = operation
-		return r.executeCustomPayment(key, status, g, a), nil
-	}
-	work.Claim = func() (bool, error) {
+	claim := func() (bool, error) {
 		var send bool
 		err := r.atomic(func() error {
 			var err error
@@ -256,36 +241,25 @@ func (r *request) pay(key string) bool {
 		return send, err
 	}
 	if g.Endpoint == "" {
-		a.OperationID = key
-		a.InquiryOnly = status == "failed"
-		done, err := work.Execute(payments.Cycle{
-			Claim: work.Claim,
-			Submit: func() (payments.StartResult, error) {
-				a.Operation = "start"
-				if payments.NeedsBasket(a.Provider) {
-					basket, err := commercepg.New(r.DB).PaymentBasket(ctx, a.Scope, a.Order, g.Snapp.Category)
-					if err != nil {
-						return payments.StartResult{State: payments.NotStarted}, nil
-					}
-					a.Basket = basket
-				}
-				return g.start(ctx, a, r.paymentTransport)
-			},
-			Save: func(v payments.StartResult) error { return r.persistStart(a, v) },
-			Check: func(op string) (payments.Evidence, error) {
-				a.Operation = op
-				r.bindReceipts(&a)
-				v, e := g.call(ctx, a, r.paymentTransport)
-				if e == nil && v.discardReceipt {
-					if n, _ := reconcile.PaypingReceipt(a.Return, nil, a.Reference); n > 0 {
-						e = commercepg.New(r.DB).ForgetPayping(ctx, a.Scope, key, n)
-					}
-				}
-				return payments.Evidence{AttemptID: key, Reference: v.Reference, Amount: v.Amount, Outcome: v.Outcome}, e
-			},
-			Apply: r.settle,
-		})
+		account := g.account(a.Provider)
+		if account.Mode.Name != a.Mode {
+			return false
+		}
+		clients, closeClient, e := account.Connect(r.paymentTransport)
+		if e != nil {
+			return false
+		}
+		defer closeClient()
+		x := reconcile.Execution{Shop: a.Scope, Account: account, Clients: clients, Attempt: a.callback(status), Order: a.Order, URL: a.Callback,
+			Receipts: r.receipts(a)}
+		done, err := commercepg.New(r.DB).ExecutePayment(ctx, x, payments.Cycle{Claim: claim, Save: func(v payments.StartResult) error { return r.persistStart(a, v) }, Apply: r.settle})
 		return err == nil && done
+	}
+	work := a.customWork(status, g)
+	work.Claim = claim
+	run := func(operation string) (bool, error) {
+		a.Operation = operation
+		return r.executeCustomPayment(key, status, g, a), nil
 	}
 	work.Start = func() (bool, error) { return run("start") }
 	work.Reconcile = run
@@ -310,19 +284,21 @@ func (r *request) persistStart(a operation, v payments.StartResult) error {
 	})
 }
 
-func (r *request) bindReceipts(a *operation) {
+func (r *request) receipts(a operation) reconcile.Receipts {
 	ctx, key := r.Context(), a.Attempt
-	a.saveReceipt = func(n int64) error { return commercepg.New(r.DB).SaveMellatReceipt(ctx, a.Scope, key, a.Reference, n) }
-	a.reject = func(code string) error {
+	v := reconcile.Receipts{Candidates: a.Candidates}
+	v.SnappOK = reconcile.SnappSuccess(a.Return, a.Attempt, a.Amount)
+	v.Reject = func(code string) error {
 		_, err := r.DB.ExecContext(ctx, `UPDATE engine.payment_attempts SET details=jsonb_set(details,'{candidates}',(details->'candidates')||jsonb_build_object($3::text,'{}'::jsonb)) WHERE shop_id=$1 AND id=$2 AND status IN ('pending','unknown')`, a.Scope, key, code)
 		return err
 	}
+	return v
 }
 func (r *request) executeCustomPayment(key, status string, g Gateway, a operation) bool {
 	ctx := r.Context()
 	a.OperationID = key
-	a.InquiryOnly = status == "failed"
-	v, e := g.call(ctx, a, r.paymentTransport)
+
+	v, e := g.custom(ctx, a)
 	if e != nil {
 		return false
 	}
@@ -377,7 +353,7 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 	g := r.config.Gateways[a.Provider]
 	if g.Endpoint != "" {
 		// Custom contracts own their form fields and inquiry capabilities.
-		late := a.work(status, g).CanRecheck()
+		late := a.customWork(status, g).CanRecheck()
 		if status != "verified" && (status != "failed" || late) {
 			for _, vs := range req.Form {
 				if len(vs) != 1 {

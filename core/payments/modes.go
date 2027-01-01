@@ -85,3 +85,16 @@ func NeedsBasket(provider string) bool {
 	}
 	return false
 }
+
+// BuiltinMode decodes a persisted built-in mode without falling back to live.
+func BuiltinMode(name string) (Mode, bool) {
+	if name == "mock" {
+		return ResolveMode("saman", true, false)
+	}
+	for _, provider := range LiveModes() {
+		if m, ok := ResolveMode(provider, TestMode(name), false); ok && m.Name == name {
+			return m, true
+		}
+	}
+	return Mode{}, false
+}

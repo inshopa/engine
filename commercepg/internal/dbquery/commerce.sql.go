@@ -1263,7 +1263,7 @@ func (q *Queries) PaymentMarkFailedReference(ctx context.Context, arg PaymentMar
 }
 
 const PaymentMarkUnknown = `-- name: PaymentMarkUnknown :exec
-UPDATE payment_attempts SET status='unknown' WHERE id=$1
+UPDATE payment_attempts SET status='unknown' WHERE id=$1 AND status='pending'
 `
 
 type PaymentMarkUnknownParams struct {

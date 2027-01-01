@@ -15,7 +15,7 @@ type verificationTransport func(*http.Request) (*http.Response, error)
 func (f verificationTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // ZibalVerification exercises the real provider codec across the return and worker paths.
-func ZibalVerification(t *testing.T, db *sql.DB, amount int64, install func(http.RoundTripper), checkout func() map[string]any, callback func(string), worker func(string, bool), contend func(string)) {
+func ZibalVerification(t *testing.T, db *sql.DB, amount int64, install func(http.RoundTripper), checkout func() map[string]any, callback func(string), worker func(string, bool), contend func(string)) string {
 	t.Helper()
 	var starts, verifies, reads int
 	var id string
@@ -98,6 +98,7 @@ func ZibalVerification(t *testing.T, db *sql.DB, amount int64, install func(http
 	if starts != 1 || verifies != 6 || reads != 6 {
 		t.Fatalf("start/verify/inquiry=%d/%d/%d", starts, verifies, reads)
 	}
+	return id
 }
 
 // PaymentReplay exercises the hosts' actual handlers and persisted jobs. The

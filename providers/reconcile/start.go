@@ -147,7 +147,8 @@ func (a Start) Torob(ctx context.Context, c torobpay.Client, cred torobpay.Crede
 }
 
 func (a Start) Digi(ctx context.Context, c digipay.Client, cred digipay.Credentials, lines []Line) (p.StartResult, error) {
-	if len(lines) == 0 {
+	u, err := url.Parse(a.Callback)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || !mobile.MatchString(a.domestic()) || !a.valid(lines) {
 		return p.StartResult{State: p.NotStarted}, nil
 	}
 	items := make([]digipay.Item, 0, len(lines))

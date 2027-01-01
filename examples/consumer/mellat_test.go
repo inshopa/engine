@@ -2,8 +2,7 @@ package consumer
 
 import (
 	"fmt"
-	pg "inshopa.ir/engine/commercepg"
-	p "inshopa.ir/engine/core/payments"
+
 	"inshopa.ir/engine/providers/bankipg"
 	r "inshopa.ir/engine/providers/reconcile"
 	"io"
@@ -13,7 +12,11 @@ import (
 	"testing"
 )
 
-type bank struct{ starts, checks, settles int }
+type bank struct {
+	starts, checks, settles, reads int
+	multiple                       bool
+	early                          func()
+}
 
 func (b *bank) RoundTrip(req *http.Request) (*http.Response, error) {
 	data, e := io.ReadAll(req.Body)
@@ -26,9 +29,26 @@ func (b *bank) RoundTrip(req *http.Request) (*http.Response, error) {
 	switch method {
 	case "bpPayRequest":
 		b.starts++
+		if b.early != nil {
+			b.early()
+		}
 		v = "0,Token42"
 	case "bpVerifyRequest":
 		b.checks++
+		if b.multiple {
+			switch {
+			case strings.Contains(string(data), ">123454<"):
+				return nil, io.ErrUnexpectedEOF
+			case strings.Contains(string(data), ">123455<"):
+				v = "42"
+			case strings.Contains(string(data), ">123456<"):
+			default:
+				return nil, fmt.Errorf("wrong receipt")
+			}
+		}
+	case "bpInquiryRequest":
+		b.reads++
+		return nil, io.ErrUnexpectedEOF
 	case "bpSettleRequest":
 		b.settles++
 		if b.settles == 1 {
@@ -44,20 +64,12 @@ func (b *bank) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func TestMellat(t *testing.T) {
 	f := purchase(t, "behpardakht")
-	ctx := t.Context()
 	transport := new(bank)
 	client := bankipg.Client{Transport: transport}
 	g := r.BankCredentials{Mellat: bankipg.MellatCredential{Terminal: 17, Username: "merchant", Password: "fixture"}}
 	var candidates []url.Values
 	run := func() error {
-		return f.run(len(candidates) > 0, func(in r.Start) (p.StartResult, error) { return in.Bank(ctx, client, f.mode, g) }, func(a r.Callback) (string, error) {
-			payment, err := r.BankInstruction(a.BankOrder, a.Amount, target)
-			if err != nil {
-				return "", err
-			}
-			c := r.BankCheck{Payment: payment, Mode: a.Mode, Reference: a.Reference, Receipt: a.Receipt, Candidates: candidates, Save: func(n int64) error { return pg.New(f.db).SaveMellatReceipt(ctx, shop, a.Attempt, a.Reference, n) }}
-			return c.Check(ctx, client, g)
-		})
+		return f.run(r.Account{BankCredentials: g}, r.Clients{Bank: client}, candidates)
 	}
 	f.must(run())
 	a := f.load()
