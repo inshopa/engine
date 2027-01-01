@@ -111,3 +111,28 @@ func MellatCandidates(t *testing.T, db *sql.DB, id string, send func(url.Values)
 	})
 	calls().Expect(t, "confirmed", Calls{Start: 1, Verify: 3, Read: 1, Settle: 2})
 }
+
+func WalletHeld(t *testing.T, db *sql.DB, id string) {
+	t.Helper()
+	var ok bool
+	if err := db.QueryRow(`SELECT status='pending' AND NOT EXISTS(SELECT 1 FROM verified_charges WHERE attempt_id=a.id)
+ AND EXISTS(SELECT 1 FROM payment_operation_reviews WHERE attempt_id=a.id AND operation='bale' AND evidence='held-receipt' AND reviewed_at IS NULL)
+ FROM payment_attempts a WHERE id=$1`, id).Scan(&ok); err != nil || !ok {
+		t.Fatal("wallet review", ok, err)
+	}
+}
+
+func LostPayping(t *testing.T, db *sql.DB, id string, send func(bool), work func(), counts func() Calls) {
+	t.Helper()
+	for i := 1; i <= 2; i++ {
+		send(i == 1)
+		counts().Expect(t, "lost PayPing", Calls{Start: 1, Verify: i, Read: i})
+		var kept bool
+		if err := db.QueryRow("SELECT payping_candidate=456 AND status='pending' AND NOT EXISTS(SELECT 1 FROM verified_charges WHERE attempt_id=$1) FROM payment_attempts WHERE id=$1", id).Scan(&kept); err != nil || !kept {
+			t.Fatal("lost receipt", kept, err)
+		}
+	}
+	work()
+	PaymentReplay(t, db, id, true, func() { send(false) })
+	counts().Expect(t, "recovered PayPing", Calls{Start: 1, Verify: 3, Read: 2})
+}

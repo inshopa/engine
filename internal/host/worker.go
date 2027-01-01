@@ -134,32 +134,60 @@ func (r *request) process(kind, key string) {
 	r.DB.ExecContext(ctx, `UPDATE engine.jobs SET due=CASE WHEN payload ? 'wake' THEN now() ELSE now()+make_interval(secs=>$4) END,
  payload=payload-'running'-'wake' WHERE shop=$1 AND id=$2 AND tries=$3`, r.shop, job, tries, payments.RetryDelay(tries, 256*time.Second).Seconds())
 }
+
+var errOriginalGateway = fmt.Errorf("%w: original credentials unavailable", conflict)
+
+func (s Shop) originalGateway(provider, fingerprint string) (Gateway, bool) {
+	if g, ok := s.Gateways[provider]; ok && g.fingerprint() == fingerprint {
+		return g, true
+	}
+	for _, old := range s.PreviousGateways[provider] {
+		if old.validHistorical(provider) && old.fingerprint() == fingerprint {
+			return old, true
+		}
+	}
+	return Gateway{}, false
+}
+
+// Resolve using the version bound at purchase, including when a job was
+// queued before a rotation. A missing version never selects the new account.
+func (r *request) remoteGateway(ctx context.Context, scope, attempt, op string) (Gateway, bool, error) {
+	var provider, fingerprint string
+	err := r.tx.QueryRowContext(ctx, `SELECT a.provider,g.fingerprint FROM payment_attempts a JOIN gateway_settings g ON (g.shop_id,g.id)=(a.shop_id,a.gateway_version_id) WHERE a.shop_id=$1 AND a.id=$2`, scope, attempt).Scan(&provider, &fingerprint)
+	if err != nil {
+		return Gateway{}, false, err
+	}
+	g, ok := r.config.originalGateway(provider, fingerprint)
+	held, err := commercepg.New(r.tx).ReviewOperation(ctx, scope, attempt, op, fingerprint, ok)
+	return g, held, err
+}
+
+func (r *request) reviewedAttempt(key, op string) (operation, string, bool) {
+	a, status, e := r.load(key)
+	if e != nil && !errors.Is(e, errOriginalGateway) {
+		return a, status, false
+	}
+	held, err := commercepg.New(r.DB).ReviewOperation(r.Context(), a.Scope, key, op, a.GatewayID, e == nil)
+	return a, status, e == nil && err == nil && !held
+}
+
 func (r *request) load(key string) (operation, string, error) {
 	a := operation{Attempt: key, Shop: r.shop}
 	var details []byte
 	var status, fingerprint string
-	e := r.DB.QueryRowContext(r.Context(), `SELECT a.shop_id,a.gateway_version_id,a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),a.expected_amount_irr,a.details,g.fingerprint,a.callback_url,coalesce(a.bank_order_id,0),coalesce(a.mellat_sale_reference_id,0)
- FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Scope, &a.GatewayID, &a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &details, &fingerprint, &a.Callback, &a.BankOrder, &a.MellatReceipt)
+	var ping int64
+	e := r.DB.QueryRowContext(r.Context(), `SELECT a.shop_id,a.gateway_version_id,a.provider,a.order_id,a.status,coalesce(a.provider_reference,''),a.expected_amount_irr,a.details,g.fingerprint,a.callback_url,coalesce(a.bank_order_id,0),coalesce(a.mellat_sale_reference_id,0),coalesce(a.payping_candidate,0)
+ FROM engine.payment_attempts a JOIN engine.gateway_settings g ON g.shop_id=a.shop_id AND g.id=a.gateway_version_id JOIN engine.orders o ON o.shop_id=a.shop_id AND o.id=a.order_id WHERE a.shop_id=shop_uuid($1) AND a.id=$2`, r.shop, key).Scan(&a.Scope, &a.GatewayID, &a.Provider, &a.Order, &status, &a.Reference, &a.Amount, &details, &fingerprint, &a.Callback, &a.BankOrder, &a.MellatReceipt, &ping)
 	if e != nil {
 		return a, status, e
 	}
 	r.scope = a.Scope
-	g, ok := r.config.Gateways[a.Provider]
-	if !ok || g.fingerprint() != fingerprint {
-		found := false
-		for _, old := range r.config.PreviousGateways[a.Provider] {
-			if old.validHistorical(a.Provider) && old.fingerprint() == fingerprint {
-				r.config.Gateways = maps.Clone(r.config.Gateways)
-				r.config.Gateways[a.Provider] = old
-				g = old
-				found = true
-				break
-			}
-		}
-		if !found {
-			return a, status, conflict
-		}
+	g, ok := r.config.originalGateway(a.Provider, fingerprint)
+	if !ok {
+		return a, status, errOriginalGateway
 	}
+	r.config.Gateways = maps.Clone(r.config.Gateways)
+	r.config.Gateways[a.Provider] = g
 	var d struct {
 		Return     url.Values
 		Candidates map[string]url.Values
@@ -168,6 +196,9 @@ func (r *request) load(key string) (operation, string, error) {
 		return a, status, invalid
 	}
 	a.Return = d.Return
+	if g.Endpoint == "" && a.Provider == "payping" && ping > 0 {
+		a.Return = url.Values{"paymentCode": {a.Reference}, "paymentRefId": {fmt.Sprint(ping)}}
+	}
 	if g.Endpoint == "" && payments.ReceiptCandidates(a.Provider) {
 		for _, key := range slices.Sorted(maps.Keys(d.Candidates)) {
 			candidate := d.Candidates[key]
@@ -245,6 +276,11 @@ func (r *request) pay(key string) bool {
 				a.Operation = op
 				r.bindReceipts(&a)
 				v, e := g.call(ctx, a, r.paymentTransport)
+				if e == nil && a.Provider == "payping" && v.Outcome != "success" {
+					if n, _ := reconcile.PaypingReceipt(a.Return, nil, a.Reference); n > 0 {
+						e = commercepg.New(r.DB).ForgetPayping(ctx, a.Scope, key, n)
+					}
+				}
 				return payments.Evidence{AttemptID: key, Reference: v.Reference, Amount: v.Amount, Outcome: v.Outcome}, e
 			},
 			Apply: r.settle,
@@ -362,7 +398,17 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 		cb := a.callback(status)
 		e = cb.Run(req.Method, req.Form, req.PostForm, reconcile.CallbackHost{
 			BindZibal: func(ref string) error { return r.bindZibal(a, ref, false) },
-			Persist:   func(v reconcile.ReturnEvidence) error { return r.saveReturn(key, v) },
+			Persist: func(v reconcile.ReturnEvidence) error {
+				if v.Action == reconcile.VerifyPayping {
+					return r.atomic(func() error {
+						if _, err := commercepg.New(r.tx).PaypingCandidate(r.Context(), a.Scope, key, a.Reference, v.Receipt); err != nil {
+							return err
+						}
+						return r.wakePayment(key)
+					})
+				}
+				return r.saveReturn(key, v)
+			},
 			Check: func(v reconcile.ReturnEvidence) error {
 				if v.Action == reconcile.PollSaved {
 					if err := r.saveReturn(key, v); err != nil {
@@ -419,8 +465,8 @@ func (s *Server) bale(w http.ResponseWriter, req *http.Request) {
 		respond(w, nil, err)
 		return
 	}
-	g := s.Config.Shops[shop].Gateways["bale"]
-	if g.Secret == "" || !match("Bearer "+g.Secret, req.Header.Get("Authorization")) {
+	secret, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+	if !ok || len(secret) < 32 {
 		respond(w, nil, unauthorized)
 		return
 	}
@@ -431,11 +477,45 @@ func (s *Server) bale(w http.ResponseWriter, req *http.Request) {
 		Payload, Receipt, Currency string
 		Amount                     int64
 	}
-	if e != nil || a.Provider != "bale" || r.read(&in) != nil {
+	missing := errors.Is(e, errOriginalGateway)
+	if (e != nil && !missing) || a.Provider != "bale" || r.read(&in) != nil {
 		respond(w, nil, invalid)
 		return
 	}
-	payload := key + "." + mac(g.Secret, shop+":"+key)
+	if missing {
+		// Authenticate an old receipt against the stored fingerprint. Never use
+		// credentials from the incoming request to execute a payment.
+		var fp string
+		if s.DB.QueryRowContext(req.Context(), "SELECT fingerprint FROM gateway_settings WHERE shop_id=$1 AND id=$2", a.Scope, a.GatewayID).Scan(&fp) != nil || (!match(fp, (Gateway{Secret: secret}).fingerprint()) && !match(fp, (Gateway{Secret: secret, Sandbox: true}).fingerprint())) {
+			respond(w, nil, unauthorized)
+			return
+		}
+	} else if g := r.config.Gateways["bale"]; g.Endpoint != "" || !match(secret, g.Secret) {
+		respond(w, nil, unauthorized)
+		return
+	}
+	payload := key + "." + mac(secret, shop+":"+key)
+	if missing && in.Receipt == "" {
+		respond(w, nil, conflict)
+		return
+	}
+	if status == "pending" && match(payload, in.Payload) && bale.ValidReceipt(in.Amount, a.Amount, in.Currency, in.Receipt) {
+		held, err := commercepg.New(s.DB).ReviewOperation(req.Context(), a.Scope, key, "bale", in.Receipt, !missing)
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		if held {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(409)
+			respond(w, object{"error": "ORIGINAL_CREDENTIALS_REVIEW_REQUIRED"}, nil)
+			return
+		}
+	}
+	if missing {
+		respond(w, nil, invalid)
+		return
+	}
 	bill := bale.Invoice{Attempt: key, Status: status, Payload: payload, Amount: a.Amount}
 	if in.Receipt == "" {
 		if in.Payload != "" || in.Amount != 0 || in.Currency != "" {
@@ -503,8 +583,11 @@ func (r *request) admin(action string) (any, error) {
 		return object{"status": in.Outcome}, err
 	}
 	if action == "refund-status" {
-		var status string
-		e := r.DB.QueryRowContext(ctx, "SELECT status FROM engine.refunds WHERE shop=$1 AND id=$2", r.shop, in.Key).Scan(&status)
+		var status, reason string
+		e := r.DB.QueryRowContext(ctx, `SELECT f.status,coalesce(h.reason,'') FROM engine.refunds f JOIN verified_charges c ON (c.shop_id,c.id)=(f.shop_id,f.charge) LEFT JOIN payment_operation_reviews h ON h.shop_id=c.shop_id AND h.attempt_id=c.attempt_id AND h.operation='refund:'||f.id AND h.reviewed_at IS NULL WHERE f.shop=$1 AND f.id=$2`, r.shop, in.Key).Scan(&status, &reason)
+		if reason != "" {
+			return object{"status": "held", "reason": reason}, e
+		}
 		return object{"status": status}, e
 	}
 	if in.Amount <= 0 {
@@ -512,9 +595,9 @@ func (r *request) admin(action string) (any, error) {
 	}
 	err := r.atomic(func() error {
 		var limit, used int64
-		var provider, attempt string
-		if e := r.tx.QueryRowContext(ctx, `SELECT c.amount_irr,a.provider,a.id FROM engine.verified_charges c JOIN engine.payment_attempts a ON (a.shop_id,a.id)=(c.shop_id,c.attempt_id)
- WHERE c.shop_id=shop_uuid($1) AND c.id=$2 FOR UPDATE OF c`, r.shop, in.Charge).Scan(&limit, &provider, &attempt); e != nil {
+		var scope, attempt string
+		if e := r.tx.QueryRowContext(ctx, `SELECT c.amount_irr,a.shop_id,a.id FROM engine.verified_charges c JOIN engine.payment_attempts a ON (a.shop_id,a.id)=(c.shop_id,c.attempt_id)
+ WHERE c.shop_id=shop_uuid($1) AND c.id=$2 FOR UPDATE OF c`, r.shop, in.Charge).Scan(&limit, &scope, &attempt); e != nil {
 			return e
 		}
 		var old string
@@ -535,9 +618,14 @@ func (r *request) admin(action string) (any, error) {
 		if !payments.FitsRefund(limit, used, in.Amount) {
 			return conflict
 		}
-		gateway := r.config.Gateways[provider]
+		gateway, held, e := r.remoteGateway(ctx, scope, attempt, "refund:"+in.Key)
+		if e != nil {
+			return e
+		}
 		state := "manual"
-		if gateway.Endpoint != "" && gateway.Refund {
+		if held {
+			state = "new"
+		} else if gateway.Endpoint != "" && gateway.Refund {
 			state = "new"
 		}
 		if e = r.exec("INSERT INTO engine.refunds(shop,id,charge,amount,status) VALUES ($1,$2,$3,$4,$5)", r.shop, in.Key, in.Charge, in.Amount, state); e != nil {
@@ -554,8 +642,8 @@ func (r *request) admin(action string) (any, error) {
 // Cancellation is local first. Keep payment reconciliation independent so
 // a late capture is still recorded and can be refunded.
 func (r *request) cancelGateway(key string) bool {
-	a, status, e := r.load(key)
-	if e != nil {
+	a, status, ok := r.reviewedAttempt(key, "cancel")
+	if !ok {
 		return false
 	}
 	if status == "initiating" || status == "verified" || status == "failed" {
@@ -571,7 +659,7 @@ func (r *request) cancelGateway(key string) bool {
 	a.OperationID = "cancel:" + key
 	a.Return = nil
 	var claimed string
-	e = r.DB.QueryRowContext(r.Context(), `UPDATE engine.payment_attempts SET details=jsonb_set(details,'{cancellation}','"unknown"')
+	e := r.DB.QueryRowContext(r.Context(), `UPDATE engine.payment_attempts SET details=jsonb_set(details,'{cancellation}','"unknown"')
  WHERE shop_id=shop_uuid($1) AND id=$2 AND status='pending' AND NOT details ? 'cancellation' RETURNING id`, r.shop, key).Scan(&claimed)
 	state := "new"
 	if e == sql.ErrNoRows {
@@ -599,8 +687,8 @@ func (r *request) refund(key string) bool {
 	if r.DB.QueryRowContext(ctx, `SELECT c.attempt_id,f.status,f.amount FROM engine.refunds f JOIN engine.verified_charges c ON (c.shop_id,c.id)=(f.shop_id,f.charge) WHERE f.shop=$1 AND f.id=$2`, r.shop, key).Scan(&attempt, &status, &amount) != nil {
 		return false
 	}
-	a, _, e := r.load(attempt)
-	if e != nil {
+	a, _, ok := r.reviewedAttempt(attempt, "refund:"+key)
+	if !ok {
 		return false
 	}
 	g := r.config.Gateways[a.Provider]

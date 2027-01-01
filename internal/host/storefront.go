@@ -249,7 +249,12 @@ func (r *request) paymentInfo(w http.ResponseWriter, buyer orders.Buyer, order, 
 		return
 	}
 	status, mode, ref, target := v.Status, v.ProviderMode, v.ProviderReference.String, v.RedirectUrl.String
-	out := object{"order_id": order, "attempt_id": attempt, "provider": v.Provider, "provider_mode": mode, "payment_status": status, "expires_at": v.ExpiresAt}
+	code, out := storefront.CheckoutResponse(order, attempt, v)
+	out["message"] = "پرداخت در حال بررسی است."
+	if code == 202 {
+		send(w, code, out)
+		return
+	}
 	if v.Payable && (mode == "custom" || mode == "custom_sandbox") {
 		var raw []byte
 		err = r.DB.QueryRowContext(r.Context(), `SELECT jsonb_strip_nulls(jsonb_build_object('payment_url',a.details->'url','payment_form',a.details->'form')) FROM payment_attempts a JOIN orders o ON (o.shop_id,o.id)=(a.shop_id,a.order_id) WHERE a.shop_id=$1 AND a.id=$2 AND o.id=$3 AND o.buyer_user_id=$4 AND o.status='pending' AND o.expires_at>now() AND a.status='pending'`, r.scope, attempt, order, buyer.UserID).Scan(&raw)
@@ -278,19 +283,7 @@ func (r *request) paymentInfo(w http.ResponseWriter, buyer orders.Buyer, order, 
 			out["payment_form"] = form
 		}
 	}
-	out["message"] = "پرداخت در حال بررسی است."
-	out["mock"] = out["provider_mode"] == "mock"
-	if _, ok := out["payment_url"]; !ok {
-		out["payment_url"] = nil
-	}
-	code := 200
 	switch status {
-	case "unknown", "initiating":
-		code = 202
-		delete(out, "mock")
-		delete(out, "expires_at")
-		delete(out, "payment_url")
-		out["payment_status"] = "unknown"
 	case "failed":
 		out["message"] = "پرداخت ناموفق بود."
 	case "verified":

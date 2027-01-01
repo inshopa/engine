@@ -159,6 +159,7 @@ CREATE TABLE payment_attempts (
     bank_order_id bigint,
     saman_ref_num text,
     mellat_sale_reference_id bigint,
+    payping_candidate bigint CHECK (payping_candidate IS NULL OR (provider='payping' AND payping_candidate>0)),
     digipay_ticket text,
     redirect_url text,
     CONSTRAINT gateway_redirect_pair CHECK ((((provider = 'digipay'::text) AND (((digipay_ticket IS NULL) AND (redirect_url IS NULL)) OR ((digipay_ticket IS NOT NULL) AND (btrim(digipay_ticket) <> ''::text) AND (redirect_url IS NOT NULL) AND (btrim(redirect_url) <> ''::text)))) OR ((provider = ANY (ARRAY['torobpay'::text, 'snapppay'::text])) AND (digipay_ticket IS NULL) AND (((provider_reference IS NULL) AND (redirect_url IS NULL)) OR ((provider_reference IS NOT NULL) AND (btrim(provider_reference) <> ''::text) AND (redirect_url IS NOT NULL) AND (btrim(redirect_url) <> ''::text)))) OR ((provider <> ALL (ARRAY['digipay'::text, 'torobpay'::text, 'snapppay'::text])) AND (digipay_ticket IS NULL) AND (redirect_url IS NULL)))),
@@ -760,3 +761,16 @@ CREATE INDEX commerce_events_pending ON commerce_events(shop_id,due_at,id) WHERE
 -- settlement ledgers into this shape without exposing reservations.
 CREATE VIEW settled_refunds AS
 SELECT id,shop_id,order_id,payment_attempt_id,amount_irr,created_at FROM refund_outcomes;
+
+-- A credential outage pauses only this operation. Recovery requires review.
+CREATE TABLE payment_operation_reviews (
+ shop_id uuid NOT NULL,
+ attempt_id uuid NOT NULL,
+ operation text NOT NULL CHECK (operation IN ('cancel','bale') OR operation LIKE 'refund:_%'),
+ reason text NOT NULL DEFAULT 'original_credentials_unavailable',
+ evidence text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ reviewed_at timestamptz,
+ PRIMARY KEY (shop_id,attempt_id,operation),
+ FOREIGN KEY (shop_id,attempt_id) REFERENCES payment_attempts(shop_id,id)
+);

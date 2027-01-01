@@ -2994,6 +2994,10 @@
             "type": "string",
             "const": "IRR"
           },
+          "can_fulfill": {
+            "type": "boolean",
+            "description": "Seller shipment capability for this accepted payment."
+          },
           "accepted_payment_attempt_id": {
             "anyOf": [
               {

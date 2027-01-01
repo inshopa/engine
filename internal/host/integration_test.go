@@ -37,7 +37,14 @@ func TestPaymentBasket(t *testing.T) {
 	testCheckout(t, checkoutCase{basket: true, provider: "snapppay", gateway: recoveryGateway(t, "snapppay")})
 }
 
+func TestMissingOriginal(t *testing.T) {
+	for _, op := range []string{"cancel", "refund"} {
+		t.Run(op, func(t *testing.T) { testCheckout(t, checkoutCase{hold: op}) })
+	}
+}
+
 type checkoutCase struct {
+	hold             string
 	basket, refresh  bool
 	dashboard, retry bool
 	provider         string
@@ -71,8 +78,9 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var starts, inquiries, refunds, refundChecks atomic.Int32
+	var hits, starts, inquiries, refunds, refundChecks atomic.Int32
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		raw, _ := io.ReadAll(r.Body)
 		var op operation
 		if json.Unmarshal(raw, &op) != nil || op.Shop != shop || mac(secret, r.Header.Get("X-Engine-Time")+"."+string(raw)) != r.Header.Get("X-Engine-Signature") {
@@ -108,7 +116,7 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 	defer endpoint.Close()
 	cfg := Config{PublicURL: "http://localhost:8080", Shops: map[string]Shop{shop: {
 		Key: key, StorefrontKey: id() + id(), IdentityIssuer: "example", Shipping: orders.ReadShippingRecord{OriginProvince: "a", OriginCity: "b", LocalFeeIrr: 100},
-		Cities: map[string][]string{"a": {"b"}}, Gateways: map[string]Gateway{"custom": {Secret: secret, Endpoint: endpoint.URL, Inquiry: true, Refund: true}, "saman": {Sandbox: true}},
+		Cities: map[string][]string{"a": {"b"}}, Gateways: map[string]Gateway{"custom": {Secret: secret, Endpoint: endpoint.URL, Inquiry: true, Refund: true, Cancel: tc.hold == "cancel"}, "saman": {Sandbox: true}},
 	}}}
 	if retryCase {
 		cfg.Shops[shop].Gateways["payping"] = Gateway{Merchant: id()}
@@ -715,6 +723,31 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 		r := &request{Server: s, Request: httptest.NewRequest("POST", "/", nil), shop: shop, config: cfg.Shops[shop]}
 		r.process(kind, key)
 	}
+	gates := cfg.Shops[shop].Gateways
+	original := gates["custom"]
+	other := original
+	other.Secret = id() + id()
+	if tc.hold == "cancel" {
+		if _, err := db.Exec("UPDATE payment_attempts SET status='pending' WHERE id=$1", aid); err != nil {
+			t.Fatal(err)
+		}
+		before := hits.Load()
+		gates["custom"] = other
+		cancel := func() {
+			if code, v := visit("POST", "/v1/me/orders/"+win.v["order_id"].(string)+"/cancellation", sessions[win.i], "cancel", nil); code != 200 {
+				t.Fatal(code, v)
+			}
+		}
+		cancel()
+		run("cancel", aid)
+		gates["custom"] = original
+		run("cancel", aid)
+		var held bool
+		if err := db.QueryRow("SELECT status='pending' AND EXISTS(SELECT 1 FROM payment_operation_reviews WHERE attempt_id=$1 AND operation='cancel' AND reviewed_at IS NULL) FROM payment_attempts WHERE id=$1", aid).Scan(&held); err != nil || !held || hits.Load() != before {
+			t.Fatal("cancel review", err, held, hits.Load())
+		}
+		return
+	}
 	run("payment", aid)
 	run("payment", aid)
 	if !delegated {
@@ -738,6 +771,29 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 	err = db.QueryRow("SELECT c.id,v.stock_available,(select coalesce(sum(quantity),0) from inventory_reservations where variant_id=v.id and status='held') FROM verified_charges c JOIN product_variants v ON c.shop_id=v.shop_id WHERE c.shop_id=$1 AND c.attempt_id=$2 AND c.disposition='accepted'", shop, aid).Scan(&charge, &stock, &held)
 	if err != nil || stock != 0 || held != 0 || starts.Load() != 1 {
 		t.Fatal("settlement", err, stock, held)
+	}
+	if tc.hold == "refund" {
+		before := hits.Load()
+		for _, k := range []string{"queued", "missing"} {
+			if k == "missing" {
+				gates["custom"] = other
+			}
+			input := object{"charge": charge, "amount": 100, "key": k}
+			ok("refund", "", input)
+			gates["custom"] = other
+			run("refund", k)
+			gates["custom"] = original
+			ok("refund", "", input)
+			run("refund", k)
+			if v := ok("refund-status", "", object{"key": k}); v["status"] != "held" || v["reason"] != "original_credentials_unavailable" {
+				t.Fatal(v)
+			}
+		}
+		var actual int
+		if err := db.QueryRow("SELECT count(*) FROM settled_refunds WHERE payment_attempt_id=$1", aid).Scan(&actual); err != nil || actual != 0 || hits.Load() != before {
+			t.Fatal(actual, err, hits.Load())
+		}
+		return
 	}
 	var alerts int
 	if err = db.QueryRow("SELECT count(*) FROM commerce_events WHERE shop_id=$1 AND kind='inventory.low' AND resource_id=$2", shop, variant).Scan(&alerts); err != nil || alerts != 1 {

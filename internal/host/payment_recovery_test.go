@@ -111,12 +111,24 @@ func TestPaypingReportRecovery(t *testing.T) {
 	testCheckout(t, checkoutCase{provider: p.name, gateway: recoveryGateway(t, p.name), run: p.exercise})
 }
 
+func TestWalletReview(t *testing.T) {
+	p := &providerProbe{t: t, name: "bale", hold: true}
+	testCheckout(t, checkoutCase{provider: p.name, gateway: recoveryGateway(t, p.name), run: p.exercise})
+}
+
 func TestMellatCandidates(t *testing.T) {
 	p := &providerProbe{t: t, name: "behpardakht", multiple: true}
 	testCheckout(t, checkoutCase{provider: p.name, gateway: recoveryGateway(t, p.name), run: p.exercise})
 }
 
+func TestPaypingLost(t *testing.T) {
+	p := &providerProbe{t: t, name: "payping", lostPing: true}
+	testCheckout(t, checkoutCase{provider: p.name, gateway: recoveryGateway(t, p.name), run: p.exercise})
+}
+
 type providerProbe struct {
+	lostPing                                 bool
+	hold                                     bool
 	multiple                                 bool
 	stage                                    bool
 	reportOnly                               bool
@@ -266,6 +278,22 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		}
 		r.process("payment", p.aid)
 	}
+	if p.lostPing {
+		send := directReturn(s, shop, p.aid)
+		contracttest.LostPayping(t, s.DB, p.aid, func(first bool) {
+			form := url.Values{}
+			if first {
+				form.Set("paymentCode", "10304221-27c9-4bf8-a012-909acb3fa00c")
+				form.Set("paymentRefId", "456")
+			}
+			if code := send(form); code != 200 {
+				t.Fatal(code)
+			}
+		}, restart, func() contracttest.Calls {
+			return contracttest.Calls{Start: p.starts, Verify: p.verifies, Read: p.reads}
+		})
+		return
+	}
 	if p.multiple {
 		contracttest.MellatCandidates(t, s.DB, p.aid, directReturn(s, shop, p.aid), restart, restart, func() contracttest.Calls {
 			return contracttest.Calls{Start: p.starts, Verify: p.verifies, Read: p.reads, Settle: p.settles}
@@ -346,6 +374,21 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 			var details object
 			if invoice.Code != 200 || json.Unmarshal(invoice.Body.Bytes(), &details) != nil || details["currency"] != "IRR" || details["amount"] != float64(10100) {
 				t.Fatal("invoice", invoice.Code)
+			}
+			if p.hold {
+				gates := s.Config.Shops[shop].Gateways
+				old := gates["bale"]
+				gates["bale"] = Gateway{Secret: id() + id()}
+				receipt := object{"payload": details["payload"], "currency": "IRR", "amount": 10100, "receipt": "held-receipt"}
+				if w := wallet(receipt); w.Code != 409 {
+					t.Fatal(w.Code)
+				}
+				gates["bale"] = old
+				if w := wallet(receipt); w.Code != 409 {
+					t.Fatal(w.Code)
+				}
+				contracttest.WalletHeld(t, s.DB, p.aid)
+				return
 			}
 			contracttest.WalletReceipts(t, s.DB, p.aid, details["payload"].(string), "bot-"+p.aid, 10100, func(payload, currency, ref string, amount int64) int {
 				return wallet(object{"payload": payload, "currency": currency, "receipt": ref, "amount": amount}).Code
@@ -605,6 +648,9 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	case "payping":
 		code := "10304221-27c9-4bf8-a012-909acb3fa00a"
+		if p.lostPing {
+			code = "10304221-27c9-4bf8-a012-909acb3fa00c"
+		}
 		if p.reportOnly {
 			code = "10304221-27c9-4bf8-a012-909acb3fa00b"
 		}
@@ -613,6 +659,9 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 			return p.start(`{"paymentCode":"` + code + `","amount":1010}`)
 		case "/v3/report/" + code:
 			p.reads++
+			if p.lostPing {
+				return nil, context.DeadlineExceeded
+			}
 			if p.state == "paid" && !p.reportOnly {
 				return nil, context.DeadlineExceeded
 			}
@@ -626,6 +675,15 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 			return reply(fmt.Sprintf(`{"paymentStatus":%d,"code":%q,"clientRefId":%q,"amount":10100,"refId":"123"}`, status, code, p.aid))
 		case "/v3/pay/verify":
 			p.verifies++
+			if p.lostPing {
+				var body struct{ PaymentRefID int64 }
+				if json.NewDecoder(req.Body).Decode(&body) != nil || body.PaymentRefID != 456 {
+					p.t.Fatal("wrong receipt")
+				}
+				if p.verifies == 3 {
+					p.state = "paid"
+				}
+			}
 			if p.state == "paid" {
 				return reply(fmt.Sprintf(`{"paymentRefId":456,"code":%q,"clientRefId":%q,"amount":1010}`, code, p.aid))
 			}

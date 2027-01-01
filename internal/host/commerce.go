@@ -121,11 +121,15 @@ func (r *request) CancelOrder(ctx context.Context, in orders.CancelOrderInput) e
 	if err := r.Store.CancelOrder(ctx, in); err != nil {
 		return err
 	}
-	id, provider, err := r.Store.CancellationAttempt(ctx, r.scope, in.OrderID)
+	id, _, err := r.Store.CancellationAttempt(ctx, r.scope, in.OrderID)
 	if err != nil {
 		return err
 	}
-	if g := r.config.Gateways[provider]; g.Endpoint != "" && g.Cancel {
+	g, held, err := r.remoteGateway(ctx, r.scope, id, "cancel")
+	if err != nil {
+		return err
+	}
+	if held || (g.Endpoint != "" && g.Cancel) {
 		return r.enqueue("cancel", id, time.Now())
 	}
 	return nil
