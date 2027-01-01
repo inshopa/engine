@@ -507,6 +507,11 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 	if tc.refresh {
 		storefronttest.BuyerRefresh(t, storefronttest.RefreshFixture{
 			DB: db, Origin: cfg.PublicURL, Leased: true,
+			Schedule: func(id string) {
+				if _, err := db.Exec(`INSERT INTO jobs(shop,id,kind,payload,due) VALUES($1,$2,'payment','{}',now())`, shop, "payment-"+id); err != nil {
+					t.Fatal(err)
+				}
+			},
 			Install: func(rt http.RoundTripper) { s.paymentTransport = rt },
 			Checkout: func() map[string]any {
 				_, o := visit("POST", cart+"/checkout", sessions[0], "refresh-order", object{"quote_id": quotes[0], "payment_method": tc.provider})

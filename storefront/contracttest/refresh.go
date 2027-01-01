@@ -3,6 +3,7 @@ package contracttest
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"inshopa.ir/engine/commercepg"
 	"io"
@@ -24,11 +25,13 @@ type RefreshFixture struct {
 	Hold     func(string) func()
 	Move     func() func()
 	Worker   func(string)
+	Schedule func(string)
 }
 
 func BuyerRefresh(t *testing.T, f RefreshFixture) {
 	var starts, verify, inquiry atomic.Int32
 	phase := "mismatch"
+	var verificationOrder []int64
 	var aid string
 	var amount int64
 	f.Install(verificationTransport(func(r *http.Request) (*http.Response, error) {
@@ -38,7 +41,18 @@ func BuyerRefresh(t *testing.T, f RefreshFixture) {
 			starts.Add(1)
 			return nil, context.DeadlineExceeded
 		case "/v1/verify":
-			if verify.Add(1) == 1 {
+			var in struct {
+				TrackID int64 `json:"trackId"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				t.Fatal(err)
+			}
+			verificationOrder = append(verificationOrder, in.TrackID)
+			verify.Add(1)
+			if in.TrackID == 887702 {
+				return nil, context.DeadlineExceeded
+			}
+			if in.TrackID == 887701 {
 				f.Worker(aid)
 			}
 			body = `{"result":201}`
@@ -136,6 +150,33 @@ func BuyerRefresh(t *testing.T, f RefreshFixture) {
 	refresh()
 	release()
 	check(0, 5)
-	PaymentReplay(t, f.DB, aid, true, refresh)
-	check(1, 6)
+	t.Run("newer_timeout_older_settles", func(t *testing.T) {
+		var newer string
+		if err := f.DB.QueryRow(`UPDATE payment_attempts SET provider_reference='887702' WHERE order_id=$1 AND idempotency_key='fixture-0' RETURNING id`, order).Scan(&newer); err != nil {
+			t.Fatal(err)
+		}
+		if f.Leased {
+			f.Schedule(newer)
+		}
+		first := true
+		PaymentReplay(t, f.DB, aid, true, func() {
+			status := f.Refresh(order, false)
+			expected := "[887702 887701]"
+			if !first && !f.Leased {
+				expected = "[887702 887701 887702]"
+			}
+			if fmt.Sprint(verificationOrder) != expected {
+				t.Fatalf("HTTP %d Verify order %v want %s", status, verificationOrder, expected)
+			}
+			if f.Leased && status != 200 || !f.Leased && status != 500 {
+				t.Fatal("refresh response", status)
+			}
+			var pending bool
+			if err := f.DB.QueryRow(`SELECT status='pending' AND NOT EXISTS(SELECT 1 FROM verified_charges WHERE attempt_id=$1) FROM payment_attempts WHERE id=$1`, newer).Scan(&pending); err != nil || !pending {
+				t.Fatal("newer charge", err)
+			}
+			check(int32(len(verificationOrder)), 6)
+			first = false
+		})
+	})
 }
