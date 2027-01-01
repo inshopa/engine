@@ -1,7 +1,7 @@
 # Independent checkout test host
 
-This nested Go module imports the public Engine packages. It loads a session-private
-PostgreSQL baseline using a single connection to the disposable test database.
+This nested Go module imports the public Engine packages. It loads a test-private
+PostgreSQL baseline in a fresh schema on the disposable test database. Recovery opens a new connection using only the attempt ID and database address.
 It supplies identity, the authorized method, database transactions, a simulated
 transport and an outbox destination. It has no production login or HTTP listener.
 

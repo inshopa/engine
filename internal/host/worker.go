@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -168,7 +169,8 @@ func (r *request) load(key string) (operation, string, error) {
 	}
 	a.Return = d.Return
 	if g.Endpoint == "" && payments.ReceiptCandidates(a.Provider) {
-		for _, candidate := range d.Candidates {
+		for _, key := range slices.Sorted(maps.Keys(d.Candidates)) {
+			candidate := d.Candidates[key]
 			if len(candidate) == 0 {
 				continue
 			}
@@ -207,7 +209,7 @@ func (r *request) pay(key string) bool {
 	}
 	run := func(operation string) (bool, error) {
 		a.Operation = operation
-		return r.executePayment(key, status, g, a), nil
+		return r.executeCustomPayment(key, status, g, a), nil
 	}
 	work.Claim = func() (bool, error) {
 		var send bool
@@ -221,6 +223,33 @@ func (r *request) pay(key string) bool {
 			return err
 		})
 		return send, err
+	}
+	if g.Endpoint == "" {
+		a.OperationID = key
+		a.InquiryOnly = status == "failed"
+		done, err := work.Execute(payments.Cycle{
+			Claim: work.Claim,
+			Submit: func() (payments.StartResult, error) {
+				a.Operation = "start"
+				if payments.NeedsBasket(a.Provider) {
+					basket, err := commercepg.New(r.DB).PaymentBasket(ctx, a.Scope, a.Order, g.Snapp.Category)
+					if err != nil {
+						return payments.StartResult{State: payments.NotStarted}, nil
+					}
+					a.Basket = basket
+				}
+				return g.start(ctx, a, r.paymentTransport)
+			},
+			Save: func(v payments.StartResult) error { return r.persistStart(a, v) },
+			Check: func(op string) (payments.Evidence, error) {
+				a.Operation = op
+				r.bindReceipts(&a)
+				v, e := g.call(ctx, a, r.paymentTransport)
+				return payments.Evidence{AttemptID: key, Reference: v.Reference, Amount: v.Amount, Outcome: v.Outcome}, e
+			},
+			Apply: r.settle,
+		})
+		return err == nil && done
 	}
 	work.Start = func() (bool, error) { return run("start") }
 	work.Reconcile = run
@@ -245,37 +274,23 @@ func (r *request) persistStart(a operation, v payments.StartResult) error {
 	})
 }
 
-func (r *request) executePayment(key, status string, g Gateway, a operation) bool {
-	ctx := r.Context()
-	a.OperationID = key
-	a.InquiryOnly = status == "failed"
+func (r *request) bindReceipts(a *operation) {
+	ctx, key := r.Context(), a.Attempt
 	a.saveReceipt = func(n int64) error { return commercepg.New(r.DB).SaveMellatReceipt(ctx, a.Scope, key, a.Reference, n) }
 	a.reject = func(code string) error {
 		_, err := r.DB.ExecContext(ctx, `UPDATE engine.payment_attempts SET details=jsonb_set(details,'{candidates}',(details->'candidates')||jsonb_build_object($3::text,'{}'::jsonb)) WHERE shop_id=$1 AND id=$2 AND status IN ('pending','unknown')`, a.Scope, key, code)
 		return err
 	}
-	if a.Operation == "start" && g.Endpoint == "" {
-		if payments.NeedsBasket(a.Provider) {
-			basket, err := commercepg.New(r.DB).PaymentBasket(ctx, a.Scope, a.Order, g.Snapp.Category)
-			if err != nil {
-				return r.persistStart(a, payments.StartResult{State: payments.NotStarted}) == nil
-			}
-			a.Basket = basket
-		}
-		v, err := g.start(ctx, a, r.paymentTransport)
-		if err != nil || v.State == payments.Unknown {
-			return false
-		}
-		if err = r.persistStart(a, v); err != nil {
-			return false
-		}
-		return v.State != payments.Started
-	}
+}
+func (r *request) executeCustomPayment(key, status string, g Gateway, a operation) bool {
+	ctx := r.Context()
+	a.OperationID = key
+	a.InquiryOnly = status == "failed"
 	v, e := g.call(ctx, a, r.paymentTransport)
 	if e != nil {
 		return false
 	}
-	if g.Endpoint != "" && (a.Operation == "start" || status == "unknown") {
+	if a.Operation == "start" || status == "unknown" {
 		state := payments.Started
 		if v.Outcome == "rejected" && a.Operation == "start" {
 			state = payments.Rejected
@@ -287,7 +302,7 @@ func (r *request) executePayment(key, status string, g Gateway, a operation) boo
 			return true
 		}
 	}
-	if g.Endpoint != "" && !payments.Final(v.Outcome) {
+	if !payments.Final(v.Outcome) {
 		return false
 	}
 	ok, e := payments.Verification(v.Outcome, nil, func(outcome string) (bool, error) {

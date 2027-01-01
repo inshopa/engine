@@ -19,6 +19,13 @@ func TestSharedVerification(t *testing.T) {
 			if _, err := s.DB.Exec("UPDATE jobs SET due=now() WHERE shop=$1 AND id=$2", shop, "payment-"+id); err != nil {
 				t.Fatal(err)
 			}
+			next, err := New(s.DB, s.Config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next.paymentTransport = s.paymentTransport
+			(&request{Server: next, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: s.Config.Shops[shop]}).process("payment", id)
+		}, func(id string) {
 			(&request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: s.Config.Shops[shop]}).process("payment", id)
 		})
 	}})

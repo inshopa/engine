@@ -68,6 +68,19 @@ func (a Callback) Run(method string, form, post url.Values, h CallbackHost) erro
 	case "behpardakht":
 		code := form.Get("ResCode")
 		if code != "0" {
+			if code != "" {
+				n, err := strconv.ParseUint(code, 10, 32)
+				if err != nil || n == 0 || strconv.FormatUint(n, 10) != code {
+					return ErrInvalidReturn
+				}
+			}
+			if form.Has("SaleReferenceId") {
+				raw := form.Get("SaleReferenceId")
+				n, err := strconv.ParseInt(raw, 10, 64)
+				if err != nil || n < 0 || strconv.FormatInt(n, 10) != raw || n > 0 && a.Receipt != 0 && a.Receipt != n {
+					return ErrInvalidReturn
+				}
+			}
 			if form.Has("RefId") && a.Reference != "" && form.Get("RefId") != a.Reference ||
 				form.Has("SaleOrderId") && form.Get("SaleOrderId") != strconv.FormatInt(a.BankOrder, 10) {
 				return ErrInvalidReturn

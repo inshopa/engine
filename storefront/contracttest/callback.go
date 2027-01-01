@@ -86,3 +86,28 @@ func WalletReceipts(t *testing.T, db *sql.DB, aid, payload, ref string, amount i
 		t.Fatal("wallet changed receipt", code)
 	}
 }
+
+// Three receipts arrive before the token. The first is inconclusive, the
+// second rejected, the third confirmed. Lost settlement must not lose proof.
+func MellatCandidates(t *testing.T, db *sql.DB, id string, send func(url.Values) int, run func(), resume func(), calls func() Calls) {
+	t.Helper()
+	run()
+	calls().Expect(t, "lost-settlement", Calls{Start: 1, Verify: 3, Read: 1, Settle: 1})
+	var receipt int64
+	if err := db.QueryRow("SELECT mellat_sale_reference_id FROM payment_attempts WHERE id=$1 AND status='pending'", id).Scan(&receipt); err != nil || receipt != 123456 {
+		t.Fatal(receipt, err)
+	}
+	for _, v := range []url.Values{{"ResCode": {"bad"}}, {"ResCode": {"17"}, "SaleReferenceId": {"123455"}}} {
+		if code := send(v); code != 400 {
+			t.Fatalf("invalid input reached settlement: %d", code)
+		}
+	}
+	calls().Expect(t, "after-bad-return", Calls{Start: 1, Verify: 3, Read: 1, Settle: 1})
+	resume()
+	PaymentReplay(t, db, id, true, func() {
+		if send(url.Values{}) != 200 || send(url.Values{"ResCode": {"17"}}) != 200 {
+			t.Fatal("valid replay")
+		}
+	})
+	calls().Expect(t, "confirmed", Calls{Start: 1, Verify: 3, Read: 1, Settle: 2})
+}

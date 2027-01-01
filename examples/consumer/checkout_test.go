@@ -86,6 +86,7 @@ type fixture struct {
 	db   *sql.DB
 	mode string
 	key  pg.PaymentKey
+	dsn  string
 }
 
 func (f fixture) within(ctx context.Context, fn func(store) error) error {
@@ -110,15 +111,26 @@ func purchase(t *testing.T, mode string) fixture {
 	if dsn == "" {
 		t.Fatal("requires disposable ENGINE_TEST_DATABASE_URL")
 	}
+	u, err := url.Parse(dsn)
+	if err != nil || u.Hostname() != "127.0.0.1" || u.Path != "/inshopa_engine_test" {
+		t.Fatal("requires local Engine test database")
+	}
+	var nonce [8]byte
+	rand.Read(nonce[:])
+	schema := fmt.Sprintf("consumer_%x", nonce)
+	q := u.Query()
+	q.Set("search_path", schema)
+	u.RawQuery = q.Encode()
+	dsn = u.String()
 	db, e := sql.Open("postgres", dsn)
 	if e != nil {
 		t.Fatal(e)
 	}
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { db.Close() })
-	f := fixture{T: t, db: db, mode: mode}
-	// Every test owns a session-private copy of the public baseline.
-	_, e = db.Exec("CREATE TEMP TABLE consumer_session(x int); SET search_path=pg_temp;" + migrations.Baseline())
+	f := fixture{T: t, db: db, mode: mode, dsn: dsn}
+	// Every test owns a test-private copy of the public baseline.
+	_, e = db.Exec("CREATE SCHEMA " + schema + ";" + migrations.Baseline())
 	f.must(e)
 	_, e = db.Exec(`INSERT INTO products(id,shop_id,title,status) VALUES($1,$1,'Book','published')`, shop)
 	f.must(e)
@@ -153,36 +165,55 @@ func purchase(t *testing.T, mode string) fixture {
 	}
 	return f
 }
+
+// Simulate dequeue in a fresh executor. Only the persisted job ID and
+// connection configuration survive. No order, reference or version is copied.
+func restart(t *testing.T, dsn, attempt string) fixture {
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	f := fixture{T: t, db: db, dsn: dsn}
+	var gateway string
+	f.must(db.QueryRow("SELECT shop_id,order_id,id,provider_mode,gateway_version_id FROM payment_attempts WHERE id=$1", attempt).Scan(&f.key.ShopID, &f.key.OrderID, &f.key.AttemptID, &f.mode, &gateway))
+	if gateway != version || f.key.ShopID != shop {
+		t.Fatal("unapproved stored gateway")
+	}
+	return f
+}
 func (f fixture) load() r.Callback {
 	var a r.Callback
 	f.must(f.db.QueryRow("SELECT id,provider_mode,status,expected_amount_irr,coalesce(provider_reference,''),coalesce(bank_order_id,0),coalesce(mellat_sale_reference_id,0) FROM payment_attempts WHERE id=$1", f.key.AttemptID).Scan(&a.Attempt, &a.Mode, &a.Status, &a.Amount, &a.Reference, &a.BankOrder, &a.Receipt))
 	return a
 }
-func (f fixture) run(start func(r.Start) (p.StartResult, error), check func(r.Callback) (string, error)) error {
+func (f fixture) run(hasEvidence bool, start func(r.Start) (p.StartResult, error), check func(r.Callback) (string, error)) error {
 	ctx := f.Context()
 	a := f.load()
-	w := a.Work(false)
+	w := a.Work(hasEvidence)
 	w.Claim = func() (bool, error) {
 		return core.Run(ctx, f.within, func(ctx context.Context, s store) (bool, error) {
 			return pg.ClaimStart(ctx, s.tx, f.key, version, a.Amount, false, func() (bool, error) { return true, nil })
 		})
 	}
-	w.Start = func() (bool, error) {
-		v, e := start(r.Start{Attempt: a.Attempt, Order: f.key.OrderID, Amount: a.Amount, BankOrder: a.BankOrder, Callback: target})
-		if e != nil {
-			return false, e
-		}
-		return core.Run(ctx, f.within, func(ctx context.Context, s store) (bool, error) { return pg.SaveStart(ctx, s.tx, f.key, v, false) })
-	}
-	w.Reconcile = func(string) (bool, error) {
-		state, e := check(a)
-		return p.Verification(state, e, func(result string) (bool, error) {
-			return core.Settle(ctx, p.Evidence{Outcome: result, Reference: a.Reference, Amount: a.Amount, AttemptID: a.Attempt}, func(ctx context.Context, id string) error {
+	_, err := w.Execute(p.Cycle{
+		Claim: w.Claim,
+		Submit: func() (p.StartResult, error) {
+			return start(r.Start{Attempt: a.Attempt, Order: f.key.OrderID, Amount: a.Amount, BankOrder: a.BankOrder, Callback: target})
+		},
+		Save: func(v p.StartResult) error {
+			return f.within(ctx, func(s store) error { _, err := pg.SaveStart(ctx, s.tx, f.key, v, false); return err })
+		},
+		Check: func(string) (p.Evidence, error) {
+			outcome, err := check(a)
+			return p.Evidence{AttemptID: a.Attempt, Reference: a.Reference, Amount: a.Amount, Outcome: outcome}, err
+		},
+		Apply: func(v p.Evidence) (bool, error) {
+			return core.Settle(ctx, v, func(ctx context.Context, id string) error {
 				return pg.New(f.db).MarkUnknown(ctx, p.MarkUnknownInput{AttemptID: id})
 			}, f.within)
-		})
-	}
-	_, err := p.RunPayment(w)
+		},
+	})
 	return err
 }
 func (f fixture) assert(state string, starts, paid int) {
@@ -215,12 +246,13 @@ func TestZibal(t *testing.T) {
 	f := purchase(t, "zibal")
 	z := new(zibalFake)
 	run := func() error {
-		return f.run(func(in r.Start) (p.StartResult, error) { return in.Zibal(t.Context(), z, "merchant") }, func(a r.Callback) (string, error) { return a.VerifyZibal(t.Context(), z, "merchant") })
+		return f.run(false, func(in r.Start) (p.StartResult, error) { return in.Zibal(t.Context(), z, "merchant") }, func(a r.Callback) (string, error) { return a.VerifyZibal(t.Context(), z, "merchant") })
 	}
 	f.must(run())
 	f.assert("pending", z.starts, 0)
 	f.must(f.load().Run("GET", url.Values{}, nil, r.CallbackHost{Check: func(r.ReturnEvidence) error { return run() }}))
 	f.assert("unknown", z.starts, 0)
+	f = restart(t, f.dsn, f.key.AttemptID)
 	f.must(run())
 	f.must(run())
 	f.assert("verified", z.starts, 1)

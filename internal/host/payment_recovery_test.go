@@ -111,7 +111,13 @@ func TestPaypingReportRecovery(t *testing.T) {
 	testCheckout(t, checkoutCase{provider: p.name, gateway: recoveryGateway(t, p.name), run: p.exercise})
 }
 
+func TestMellatCandidates(t *testing.T) {
+	p := &providerProbe{t: t, name: "behpardakht", multiple: true}
+	testCheckout(t, checkoutCase{provider: p.name, gateway: recoveryGateway(t, p.name), run: p.exercise})
+}
+
 type providerProbe struct {
+	multiple                                 bool
 	stage                                    bool
 	reportOnly                               bool
 	closeDuringStart                         string
@@ -164,6 +170,16 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 				t.Fatal(err)
 			}
 			form := url.Values{"RefId": {"MellatToken"}, "ResCode": {"0"}, "SaleOrderId": {order}, "SaleReferenceId": {"123456"}}
+			if p.multiple {
+				form.Set("RefId", "CandidatesToken")
+				for _, n := range []string{"123454", "123455", "123456"} {
+					form.Set("SaleReferenceId", n)
+					if directReturn(s, shop, aid)(form) != 200 || p.verifies != 0 {
+						t.Fatal("early candidate")
+					}
+				}
+				return
+			}
 			req := httptest.NewRequest("POST", "/return/"+shop+"/"+aid, strings.NewReader(form.Encode()))
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			w := httptest.NewRecorder()
@@ -249,6 +265,12 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 			t.Fatal(err)
 		}
 		r.process("payment", p.aid)
+	}
+	if p.multiple {
+		contracttest.MellatCandidates(t, s.DB, p.aid, directReturn(s, shop, p.aid), restart, restart, func() contracttest.Calls {
+			return contracttest.Calls{Start: p.starts, Verify: p.verifies, Read: p.reads, Settle: p.settles}
+		})
+		return
 	}
 	if p.closeDuringStart != "" {
 		if out["payment_url"] != nil || out["payment_form"] != nil {
@@ -694,8 +716,31 @@ func (p *providerProbe) bank(req *http.Request) (*http.Response, error) {
 			if p.duringStart != nil {
 				p.duringStart(p.order)
 			}
+			if p.multiple {
+				return p.start(envelope("0,CandidatesToken"))
+			}
 			return p.start(envelope("0,MellatToken"))
 		case "bpVerifyRequest", "bpInquiryRequest", "bpSettleRequest":
+			if p.multiple && op.Order == op.Sale && fmt.Sprint(op.Order) == p.order {
+				switch name {
+				case "bpVerifyRequest":
+					p.verifies++
+					switch op.Receipt {
+					case 123454:
+						return nil, context.DeadlineExceeded
+					case 123455:
+						return reply(envelope("42"))
+					case 123456:
+						return reply(envelope("0"))
+					}
+				case "bpInquiryRequest":
+					if op.Receipt != 123454 {
+						p.t.Fatal("wrong inquiry")
+					}
+					p.reads++
+					return nil, context.DeadlineExceeded
+				}
+			}
 			if p.order != fmt.Sprint(op.Order) || op.Sale != op.Order || op.Receipt != 123456 {
 				p.t.Fatal("unbound proof")
 			}

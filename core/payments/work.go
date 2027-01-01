@@ -155,3 +155,43 @@ func Verification(outcome string, err error, apply func(string) (bool, error)) (
 		return false, errors.New("invalid verification outcome")
 	}
 }
+
+// Cycle runs one unit of built-in payment work. Claim and Save use separate
+// committed transactions. Submit and Check never run inside either transaction.
+// Hosts with separate queues omit the phase owned by the other queue.
+type Cycle struct {
+	Claim  func() (bool, error)
+	Submit func() (StartResult, error)
+	Save   func(StartResult) error
+	Check  func(string) (Evidence, error)
+	Apply  func(Evidence) (bool, error)
+}
+
+func (w PaymentWork) Execute(c Cycle) (bool, error) {
+	w.Claim = c.Claim
+	if c.Submit != nil {
+		if c.Claim == nil || c.Save == nil {
+			return false, errors.New("incomplete payment initiation")
+		}
+		w.Start = func() (bool, error) {
+			v, err := c.Submit()
+			if err != nil || v.State == Unknown {
+				return false, err
+			}
+			if err = c.Save(v); err != nil {
+				return false, err
+			}
+			return v.State != Started, nil
+		}
+	}
+	if c.Check != nil {
+		if c.Apply == nil {
+			return false, errors.New("missing payment settlement")
+		}
+		w.Reconcile = func(op string) (bool, error) {
+			evidence, err := c.Check(op)
+			return Verification(evidence.Outcome, err, func(string) (bool, error) { return c.Apply(evidence) })
+		}
+	}
+	return RunPayment(w)
+}

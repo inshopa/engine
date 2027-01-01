@@ -15,7 +15,7 @@ type verificationTransport func(*http.Request) (*http.Response, error)
 func (f verificationTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // ZibalVerification exercises the real provider codec across the return and worker paths.
-func ZibalVerification(t *testing.T, db *sql.DB, amount int64, install func(http.RoundTripper), checkout func() map[string]any, callback func(string), worker func(string, bool)) {
+func ZibalVerification(t *testing.T, db *sql.DB, amount int64, install func(http.RoundTripper), checkout func() map[string]any, callback func(string), worker func(string, bool), contend func(string)) {
 	t.Helper()
 	var starts, verifies, reads int
 	var id string
@@ -28,6 +28,14 @@ func ZibalVerification(t *testing.T, db *sql.DB, amount int64, install func(http
 			body = `{"result":100,"trackId":777777}`
 		case "/v1/verify":
 			verifies++
+			if verifies == 1 {
+				// The callback still owns its claim and is inside Verify.
+				contend(id)
+				var n int
+				if err := db.QueryRow("SELECT count(*) FROM verified_charges WHERE attempt_id=$1", id).Scan(&n); err != nil || n != 0 || verifies != 1 {
+					t.Fatal("concurrent verification", n, verifies, err)
+				}
+			}
 			body = `{"result":201}`
 		case "/v1/inquiry":
 			reads++
