@@ -94,7 +94,11 @@ func (s *Server) management(mux *http.ServeMux) {
 		Scope:       func(r *request, _ *http.Request) string { return r.scope },
 		Orders:      func(req *http.Request, _ bool) (*request, error) { return actor(req) },
 		OrderReader: func(*request) reader { return reader{commercepg.New(s.DB), s.DB} },
-		Delivery:    func(r *request) bool { return r.grant == nil || r.grant.Delivery },
+		FullyRefunded: func(req *http.Request, p *request, attempt string) (bool, error) {
+			used, charge, err := refundBalance(req.Context(), s.DB, p.shop, attempt)
+			return used >= charge, err
+		},
+		Delivery: func(r *request) bool { return r.grant == nil || r.grant.Delivery },
 		Detail: func(_ *http.Request, _ reader, d orders.Details) map[string]any {
 			return management.OrderDetail(d, json.RawMessage("{}"), "پرداخت در حال بررسی است")
 		},
@@ -236,12 +240,18 @@ func problemMessage(status int) string {
 // Both return paths lock the verified charge before reading this balance.
 // Pending provider refunds reserve funds until a definite failure.
 func (r *request) refundTotal(ctx context.Context, attempt string) (int64, error) {
-	var used int64
-	err := r.tx.QueryRowContext(ctx, `SELECT
+	used, _, err := refundBalance(ctx, r.tx, r.shop, attempt)
+	return used, err
+}
+func refundBalance(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, shop, attempt string) (int64, int64, error) {
+	var used, charge int64
+	err := db.QueryRowContext(ctx, `SELECT c.amount_irr,
  COALESCE((SELECT sum(amount_irr) FROM settled_refunds WHERE payment_attempt_id=c.attempt_id),0) +
  COALESCE((SELECT sum(amount) FROM refunds f WHERE f.shop_id=c.shop_id AND f.charge=c.id AND f.status IN ('new','unknown','manual')),0)
- FROM verified_charges c WHERE c.shop_id=shop_uuid($1) AND c.attempt_id=$2`, r.shop, attempt).Scan(&used)
-	return used, err
+ FROM verified_charges c WHERE c.shop_id=shop_uuid($1) AND c.attempt_id=$2`, shop, attempt).Scan(&charge, &used)
+	return used, charge, err
 }
 func (r *request) ReturnedTotal(ctx context.Context, in payments.ReturnedTotalInput) (string, error) {
 	n, err := r.refundTotal(ctx, in.AttemptID)

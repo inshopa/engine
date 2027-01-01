@@ -22,22 +22,23 @@ type SellerRead interface {
 // transaction. Requests cannot select the shop scope used for data access.
 type Panel[P any, T SellerTx, G any, R orders.Reader] struct {
 	HTTP
-	Read         SellerRead
-	NewID        func() string
-	Scope        func(P, *http.Request) string
-	Orders       func(*http.Request, bool) (P, error)
-	OrderReader  func(P) R
-	Delivery     func(P) bool
-	Detail       func(*http.Request, R, orders.Details) map[string]any
-	Within       func(P) core.Within[T]
-	Refunds      func(*http.Request) (P, error)
-	Actor        func(P) string
-	RefundTx     func(P, string) core.Within[T]
-	Shipping     func(*http.Request) (P, error)
-	City         func(P, string, string) bool
-	LockShipping func(P, *http.Request, func(ShippingStore) error) error
-	Images       ImageHost[P]
-	Gateways     GatewayHost[P, G]
+	Read          SellerRead
+	NewID         func() string
+	Scope         func(P, *http.Request) string
+	Orders        func(*http.Request, bool) (P, error)
+	OrderReader   func(P) R
+	Delivery      func(P) bool
+	FullyRefunded func(*http.Request, P, string) (bool, error)
+	Detail        func(*http.Request, R, orders.Details) map[string]any
+	Within        func(P) core.Within[T]
+	Refunds       func(*http.Request) (P, error)
+	Actor         func(P) string
+	RefundTx      func(P, string) core.Within[T]
+	Shipping      func(*http.Request) (P, error)
+	City          func(P, string, string) bool
+	LockShipping  func(P, *http.Request, func(ShippingStore) error) error
+	Images        ImageHost[P]
+	Gateways      GatewayHost[P, G]
 }
 
 func (s Panel[P, T, G, R]) Register(mux *http.ServeMux) {
@@ -98,7 +99,18 @@ func (s Panel[P, T, G, R]) order(w http.ResponseWriter, r *http.Request) {
 		s.Fail(w, r, e)
 		return
 	}
-	s.JSON(w, 200, s.Detail(r, reader, d))
+	out := s.Detail(r, reader, d)
+	can := s.Delivery(p) && d.Status == "paid" && d.Accepted != nil
+	if can {
+		refunded, err := s.FullyRefunded(r, p, *d.Accepted)
+		if err != nil {
+			s.Fail(w, r, err)
+			return
+		}
+		can = !refunded
+	}
+	out["can_fulfill"] = can
+	s.JSON(w, 200, out)
 }
 
 func RefundList(r *http.Request, read payments.RefundReader, scope payments.RefundScope, problem ErrorFactory) (map[string]any, error) {
