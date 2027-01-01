@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"inshopa.ir/engine/providers/snapppay"
+	storefronttest "inshopa.ir/engine/storefront/contracttest"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -36,7 +38,7 @@ func TestPaymentBasket(t *testing.T) {
 }
 
 type checkoutCase struct {
-	basket           bool
+	basket, refresh  bool
 	dashboard, retry bool
 	provider         string
 	gateway          Gateway
@@ -116,7 +118,7 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 		cfg.Shops[shop].Gateways[tc.provider] = tc.gateway
 	}
 	storage := os.Getenv("ENGINE_TEST_S3")
-	if tc.run != nil || tc.basket {
+	if tc.run != nil || tc.basket || tc.refresh {
 		storage = ""
 	}
 	if storage != "" {
@@ -250,7 +252,7 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 		s.Config.Shops[shop] = before
 
 	}
-	if tc.run == nil && !tc.basket {
+	if tc.run == nil && !tc.basket && !tc.refresh {
 		// Seed only the delivery boundary. Verification, linking, password hashing
 		// and all sessions run through the same HTTP handlers as a shop.
 		phone := "+989120001122"
@@ -502,6 +504,52 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 			}
 		})
 	}
+	if tc.refresh {
+		storefronttest.BuyerRefresh(t, storefronttest.RefreshFixture{
+			DB: db, Origin: cfg.PublicURL, Leased: true,
+			Install: func(rt http.RoundTripper) { s.paymentTransport = rt },
+			Checkout: func() map[string]any {
+				_, o := visit("POST", cart+"/checkout", sessions[0], "refresh-order", object{"quote_id": quotes[0], "payment_method": tc.provider})
+				return o
+			},
+			Refresh: func(order string, other bool) int {
+				token := sessions[0]
+				if other {
+					token = sessions[1]
+				}
+				status, _ := visit("POST", "/v1/me/orders/"+order+"/payment-refresh", token, "", nil)
+				return status
+			},
+			Bind: func(aid, ref string) bool {
+				r := &request{Server: s, Request: httptest.NewRequest("POST", "/", nil), shop: shop, config: cfg.Shops[shop]}
+				a, status, err := r.load(aid)
+				return err == nil && r.zibalReference(a, status, url.Values{"trackId": {ref}}, true) == nil
+			},
+			Worker: func(aid string) {
+				r := &request{Server: s, Request: httptest.NewRequest("GET", "/", nil), shop: shop, config: cfg.Shops[shop]}
+				r.process("payment", aid)
+			},
+			Move: func() func() {
+				prev := s.Config.PublicURL
+				s.Config.PublicURL = "https://replacement.example"
+				return func() { s.Config.PublicURL = prev }
+			},
+			Hold: func(aid string) func() {
+				update := func(sql string) {
+					result, err := db.Exec(sql, shop, "payment-"+aid)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if n, _ := result.RowsAffected(); n != 1 {
+						t.Fatal("missing job")
+					}
+				}
+				update("UPDATE jobs SET due=now()+interval '1 hour' WHERE shop=$1 AND id=$2")
+				return func() { update("UPDATE jobs SET due=now() WHERE shop=$1 AND id=$2 AND due>now()") }
+			},
+		})
+		return
+	}
 	if tc.run != nil {
 		if tc.provider == "digipay" {
 			if _, err = db.Exec("UPDATE products SET digipay_brand='Original',digipay_product_type=2 WHERE shop_id=$1", shop); err != nil {
@@ -596,10 +644,10 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 		if got, provider, err := store.CancellationAttempt(ctx, shop, order); err != nil || got != high || provider != wantProvider {
 			t.Fatal("cancel", got, provider, err)
 		}
-		if got, err := store.BuyerRefreshAttempt(ctx, shop, buyer, order); err != nil || got != high {
+		if got, err := store.BuyerRefreshAttempts(ctx, shop, buyer, order, cfg.PublicURL); err != nil || len(got) != 2 || got[0].ID != high || got[1].ID != low {
 			t.Fatal("refresh tie", got, err)
 		}
-		if _, err := store.BuyerRefreshAttempt(ctx, shop, uuid(), order); err != value.Missing {
+		if got, err := store.BuyerRefreshAttempts(ctx, shop, uuid(), order, cfg.PublicURL); err != nil || len(got) != 0 {
 			t.Fatal("foreign buyer", err)
 		}
 		if _, _, err := store.CancellationAttempt(ctx, uuid(), order); err != value.Missing {
@@ -608,7 +656,7 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 		if _, err := tx.ExecContext(ctx, "UPDATE payment_attempts SET status='failed' WHERE id=$1", high); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := store.BuyerRefreshAttempt(ctx, shop, buyer, order); err != nil || got != low {
+		if got, err := store.BuyerRefreshAttempts(ctx, shop, buyer, order, cfg.PublicURL); err != nil || len(got) != 1 || got[0].ID != low {
 			t.Fatal("refresh status", got, err)
 		}
 		if got, _, err := store.CancellationAttempt(ctx, shop, order); err != nil || got != high {

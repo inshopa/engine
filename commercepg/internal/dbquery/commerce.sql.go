@@ -921,24 +921,60 @@ func (q *Queries) LockVerificationOrder(ctx context.Context, arg LockVerificatio
 	return i, err
 }
 
-const PaymentBuyerRefreshAttempt = `-- name: PaymentBuyerRefreshAttempt :one
-SELECT a.id FROM orders o JOIN payment_attempts a ON (o.shop_id,o.id)=(a.shop_id,a.order_id)
-WHERE o.shop_id=$1 AND o.buyer_user_id=$2 AND o.id=$3
-AND a.status IN ('pending','unknown')
-ORDER BY a.created_at DESC,a.id DESC LIMIT 1
+const PaymentBuyerRefresh = `-- name: PaymentBuyerRefresh :many
+SELECT p.id,p.provider_mode,p.provider_reference,p.mellat_sale_reference_id
+FROM payment_attempts p JOIN orders o ON o.id=p.order_id AND o.shop_id=p.shop_id
+WHERE o.id=$1 AND o.buyer_user_id=$2
+  AND ($3::text='' OR o.shop_id::text=$3)
+  AND p.original_host=$4 AND p.status IN ('pending','unknown')
+ORDER BY p.created_at DESC,p.id DESC
 `
 
-type PaymentBuyerRefreshAttemptParams struct {
-	ShopID  string
-	BuyerID string
-	OrderID string
+type PaymentBuyerRefreshParams struct {
+	OrderID      string
+	BuyerID      string
+	ShopID       string
+	OriginalHost string
 }
 
-func (q *Queries) PaymentBuyerRefreshAttempt(ctx context.Context, arg PaymentBuyerRefreshAttemptParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, PaymentBuyerRefreshAttempt, arg.ShopID, arg.BuyerID, arg.OrderID)
-	var id string
-	err := row.Scan(&id)
-	return id, err
+type PaymentBuyerRefreshRow struct {
+	ID                    string
+	ProviderMode          string
+	ProviderReference     sql.NullString
+	MellatSaleReferenceID sql.NullInt64
+}
+
+func (q *Queries) PaymentBuyerRefresh(ctx context.Context, arg PaymentBuyerRefreshParams) ([]PaymentBuyerRefreshRow, error) {
+	rows, err := q.db.QueryContext(ctx, PaymentBuyerRefresh,
+		arg.OrderID,
+		arg.BuyerID,
+		arg.ShopID,
+		arg.OriginalHost,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PaymentBuyerRefreshRow{}
+	for rows.Next() {
+		var i PaymentBuyerRefreshRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProviderMode,
+			&i.ProviderReference,
+			&i.MellatSaleReferenceID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const PaymentCancellationAttempt = `-- name: PaymentCancellationAttempt :one

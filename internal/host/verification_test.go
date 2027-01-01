@@ -23,3 +23,7 @@ func TestSharedVerification(t *testing.T) {
 		})
 	}})
 }
+
+func TestBuyerRefresh(t *testing.T) {
+	testCheckout(t, checkoutCase{provider: "zibal", gateway: recoveryGateway(t, "zibal"), refresh: true})
+}

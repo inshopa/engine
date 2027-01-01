@@ -267,6 +267,27 @@ func exerciseStorefront(t *testing.T, builtin, methods bool) {
 		if err := db.QueryRow("SELECT callback_url,id FROM payment_attempts WHERE shop_id=$1", sid).Scan(&saved, &attempt); err != nil || saved != "https://shop.example/payments/engine/"+bind.ID+"/"+attempt {
 			t.Fatal("callback", err, saved)
 		}
+		// Keep the signed host fixed and simulate a domain change on the stored attempt.
+		var order string
+		if err := db.QueryRow("UPDATE payment_attempts SET status='pending',original_host='https://previous.example' WHERE id=$1 AND original_host='https://shop.example' RETURNING order_id", attempt).Scan(&order); err != nil {
+			t.Fatal(err)
+		}
+		job := "payment-" + attempt
+		if _, err := db.Exec(`INSERT INTO jobs(shop,id,kind,payload) VALUES($1,$2,'payment','{}') ON CONFLICT(shop,id) DO UPDATE SET due=now(),tries=0,payload='{}'`, shop, job); err != nil {
+			t.Fatal(err)
+		}
+		for _, previous := range []bool{true, false} {
+			if !previous {
+				if _, err := db.Exec("UPDATE payment_attempts SET original_host='https://shop.example' WHERE id=$1", attempt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			signed("POST", "/v1/me/orders/"+order+"/payment-refresh", "", 200)
+			var retained bool
+			if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM jobs WHERE shop=$1 AND id=$2 AND tries=0)", shop, job).Scan(&retained); err != nil || retained != previous {
+				t.Fatal("signed refresh scope", retained, err)
+			}
+		}
 		callback := func(status int) {
 			request := httptest.NewRequest("POST", "/v1/storefront/return/"+bind.ID+"/"+attempt, strings.NewReader(`{"method":"GET","form":"status=success"}`))
 			sign(request)

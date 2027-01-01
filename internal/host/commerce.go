@@ -83,15 +83,21 @@ func (r *request) Gateway(ctx context.Context, shop, provider string, amount int
 	return gateway, nil
 }
 
+func (r *request) paymentOrigin() string {
+	if g := r.buyerGrant; g != nil {
+		return "https://" + g.Host
+	}
+	return r.Config.PublicURL
+}
+
 func (r *request) Attempt(ctx context.Context, shop, order, gateway string, amount int64, key string) (string, error) {
 	aid := uuid()
-	origin := r.Config.PublicURL
+	origin := r.paymentOrigin()
 	callback := origin + "/return/" + r.shop + "/" + aid
 	if g := r.buyerGrant; g != nil {
 		if g.Host != g.PaymentHost {
 			return "", unauthorized
 		}
-		origin = "https://" + g.Host
 		callback = origin + "/payments/engine/" + g.ID + "/" + aid
 	}
 	if shop != r.scope {

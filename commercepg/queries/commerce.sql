@@ -166,11 +166,13 @@ SELECT id,provider FROM payment_attempts
 WHERE shop_id=sqlc.arg(shop_id) AND order_id=sqlc.arg(order_id)
 ORDER BY created_at DESC,id DESC LIMIT 1;
 
--- name: PaymentBuyerRefreshAttempt :one
-SELECT a.id FROM orders o JOIN payment_attempts a ON (o.shop_id,o.id)=(a.shop_id,a.order_id)
-WHERE o.shop_id=sqlc.arg(shop_id) AND o.buyer_user_id=sqlc.arg(buyer_id) AND o.id=sqlc.arg(order_id)
-AND a.status IN ('pending','unknown')
-ORDER BY a.created_at DESC,a.id DESC LIMIT 1;
+-- name: PaymentBuyerRefresh :many
+SELECT p.id,p.provider_mode,p.provider_reference,p.mellat_sale_reference_id
+FROM payment_attempts p JOIN orders o ON o.id=p.order_id AND o.shop_id=p.shop_id
+WHERE o.id=sqlc.arg(order_id) AND o.buyer_user_id=sqlc.arg(buyer_id)
+  AND (sqlc.arg(shop_id)::text='' OR o.shop_id::text=sqlc.arg(shop_id))
+  AND p.original_host=sqlc.arg(original_host) AND p.status IN ('pending','unknown')
+ORDER BY p.created_at DESC,p.id DESC;
 
 -- name: CheckoutResult :one
 SELECT a.status,a.provider_reference,o.expires_at,a.provider,a.provider_mode,a.redirect_url,

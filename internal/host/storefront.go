@@ -12,7 +12,7 @@ import (
 
 	"inshopa.ir/engine/commercepg"
 	"inshopa.ir/engine/core/orders"
-	"inshopa.ir/engine/core/value"
+
 	"inshopa.ir/engine/dashboard"
 	"inshopa.ir/engine/management"
 	"inshopa.ir/engine/providers/snapppay"
@@ -63,14 +63,18 @@ func (s *Server) storefront(m *http.ServeMux) {
 		},
 		Refresh: func(req *http.Request, b orders.Buyer) error {
 			r := buyerRequest(req)
-			aid, err := commercepg.New(s.DB).BuyerRefreshAttempt(req.Context(), r.scope, b.UserID, req.PathValue("orderId"))
-			if err == value.Missing {
-				return nil
+			if r.scope == "" {
+				return unauthorized
 			}
+			rows, err := commercepg.New(s.DB).BuyerRefreshAttempts(req.Context(), r.scope, b.UserID, req.PathValue("orderId"), r.paymentOrigin())
 			if err != nil {
 				return err
 			}
-			r.process("payment", aid)
+			// Only process can claim a due job, including jobs carrying saved callback evidence.
+			for _, a := range rows {
+				attempt := *r
+				attempt.process("payment", a.ID)
+			}
 			return nil
 		},
 		Orders: func() reader { return reader{commercepg.New(s.DB), s.DB} },

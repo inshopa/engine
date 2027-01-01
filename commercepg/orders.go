@@ -179,8 +179,11 @@ func (s Store) CancellationAttempt(ctx context.Context, shop, order string) (id,
 	return row.ID, row.Provider, Missing(err)
 }
 
-// Buyer refresh considers only unresolved attempts owned by this buyer.
-func (s Store) BuyerRefreshAttempt(ctx context.Context, shop, buyer, order string) (string, error) {
-	id, err := s.q.PaymentBuyerRefreshAttempt(ctx, dbquery.PaymentBuyerRefreshAttemptParams{ShopID: shop, BuyerID: buyer, OrderID: order})
-	return id, Missing(err)
+// RefreshAttempt identifies an existing attempt, never an instruction to start payment.
+type RefreshAttempt = dbquery.PaymentBuyerRefreshRow
+
+// BuyerRefreshAttempts also supports Cloud account sessions without a shop binding.
+// A shop-bound caller must pass the authenticated commerce shop ID.
+func (s Store) BuyerRefreshAttempts(ctx context.Context, shop, buyer, order, origin string) ([]RefreshAttempt, error) {
+	return s.q.PaymentBuyerRefresh(ctx, dbquery.PaymentBuyerRefreshParams{ShopID: shop, BuyerID: buyer, OrderID: order, OriginalHost: origin})
 }
