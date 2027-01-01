@@ -35,7 +35,25 @@ type Gateway struct {
 	Digi                                digipay.Credentials
 }
 
+func (g Gateway) snappBase() string {
+	if g.Sandbox {
+		return snapppay.Base("", g.BaseURL, true)
+	}
+	return snapppay.ServiceURL(g.BaseURL)
+}
+
+// An older custom integration may collide with a subsequently reserved provider name.
+// Only an existing attempt with an exact configuration fingerprint can select it.
+func (g Gateway) validHistorical(name string) bool {
+	if g.Endpoint != "" {
+		return trusted(g.Endpoint) && len(g.Secret) >= 32
+	}
+	return g.valid(name)
+}
 func (g Gateway) valid(name string) bool {
+	if _, ok := payments.ResolveMode(name, g.Sandbox, g.Endpoint != ""); !ok {
+		return false
+	}
 	switch name {
 	case "saman":
 		return g.Sandbox && g.Endpoint == ""
@@ -57,14 +75,16 @@ func (g Gateway) valid(name string) bool {
 	case "digipay":
 		return g.Digi.Valid()
 	case "snapppay":
-		return g.Snapp.Valid() && snapppay.ServiceURL(g.BaseURL) != ""
+		return g.Snapp.Valid() && g.snappBase() != ""
 	case "torobpay":
 		return g.Torob.Valid()
 	case "zarinpal":
 		return zarinpal.ValidMerchant(g.Merchant)
 	case "payping":
 		return payping.ValidToken(g.Merchant)
-	case "zibal", "parsian":
+	case "zibal":
+		return zibal.ValidMerchant(g.Merchant, g.Sandbox)
+	case "parsian":
 		return g.Merchant != ""
 	}
 	return false
@@ -118,7 +138,7 @@ func (g Gateway) start(ctx context.Context, a operation, transport http.RoundTri
 		lines := q.Lines
 		switch a.Provider {
 		case "snapppay":
-			return in.Snapp(ctx, snapppay.Client{Transport: transport}, snapppay.ServiceURL(g.BaseURL), g.Snapp, lines)
+			return in.Snapp(ctx, snapppay.Client{Transport: transport}, g.snappBase(), g.Snapp, lines)
 		case "torobpay":
 			return in.Torob(ctx, torobpay.Client{Transport: transport}, g.Torob, lines)
 		default:
@@ -160,7 +180,7 @@ func (g Gateway) call(ctx context.Context, a operation, transport http.RoundTrip
 		out.Outcome, err = reconcile.Payping(ctx, payping.Client{Transport: transport}, g.Merchant, ref, a.Attempt, a.Amount, receipt)
 	case "snapppay":
 		valid := snapppay.ValidReturn(a.Return, a.Attempt, a.Amount) && a.Return.Get("state") == "OK"
-		out.Outcome, err = reconcile.CheckSnapp(ctx, snapppay.Client{Transport: transport}, snapppay.ServiceURL(g.BaseURL), g.Snapp, ref, a.Attempt, valid, a.InquiryOnly)
+		out.Outcome, err = reconcile.CheckSnapp(ctx, snapppay.Client{Transport: transport}, g.snappBase(), g.Snapp, ref, a.Attempt, valid, a.InquiryOnly)
 	case "torobpay":
 		out.Outcome, err = reconcile.CheckTorob(ctx, torobpay.Client{Transport: transport}, g.Torob, ref, a.Amount, a.InquiryOnly)
 	case "digipay":

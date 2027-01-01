@@ -293,15 +293,23 @@ func (c *Client) validMerchant(merchant string) error {
 	if c == nil || c.http == nil || c.timeout <= 0 {
 		return ErrConfiguration
 	}
-	if merchant == "" || strings.TrimSpace(merchant) != merchant || c.sandbox != (merchant == "zibal") {
+	if !ValidMerchant(merchant, c.sandbox) {
 		return ErrInput
+	}
+	return nil
+}
+
+// ValidMerchant applies the same environment binding at admission and at dispatch.
+func ValidMerchant(merchant string, sandbox bool) bool {
+	if merchant == "" || strings.TrimSpace(merchant) != merchant || sandbox != (merchant == "zibal") {
+		return false
 	}
 	for _, b := range []byte(merchant) {
 		if b < 33 || b > 126 {
-			return ErrInput
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
 func (c *Client) validPayment(expected Payment) error {

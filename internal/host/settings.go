@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"inshopa.ir/engine/core/payments"
 	"net/http"
 	"time"
 
@@ -47,26 +48,8 @@ func (s *Server) bootstrap() error {
 }
 func (g Gateway) fingerprint() string { raw, _ := json.Marshal(g); return digest(string(raw)) }
 func (g Gateway) mode(name string) string {
-	if g.Endpoint != "" {
-		if g.Sandbox {
-			return "custom_sandbox"
-		}
-		return "custom"
-	}
-	if name == "saman" {
-		return "mock"
-	}
-	if g.Sandbox {
-		switch name {
-		case "zibal", "zarinpal":
-			return name + "_sandbox"
-		case "bale":
-			return "bale_test"
-		case "snapppay":
-			return "snapppay_stage"
-		}
-	}
-	return name
+	m, _ := payments.ResolveMode(name, g.Sandbox, g.Endpoint != "")
+	return m.Name
 }
 func (r *request) lockShipping(_ *http.Request, fn func(management.ShippingStore) error) error {
 	return r.atomic(func() error {
@@ -82,13 +65,13 @@ func (r *request) toggleGateway(_ *http.Request, name string, enabled bool) erro
 		return sql.ErrNoRows
 	}
 	return r.atomic(func() error {
-		return r.exec("UPDATE gateway_settings SET enabled=$3 WHERE shop_id=$1 AND provider=$2 AND current AND (NOT $3 OR fingerprint=$4)", r.scope, name, enabled, g.fingerprint())
+		return r.exec("UPDATE gateway_settings SET enabled=$3 WHERE shop_id=$1 AND provider=$2 AND current AND (NOT $3 OR (fingerprint=$4 AND mode=$5))", r.scope, name, enabled, g.fingerprint(), g.mode(name))
 	})
 }
 func (r *request) createGateway(_ *http.Request, b management.GatewayInput) (management.CreatedGateway, error) {
 	ctx := r.Context()
 	g, ok := r.config.Gateways[b.Provider]
-	if !ok || b.TestMode != g.Sandbox || (!b.SellerResponsibilityConfirmed && !g.Sandbox) {
+	if !ok || !g.valid(b.Provider) || b.TestMode != g.Sandbox || (!b.SellerResponsibilityConfirmed && !g.Sandbox) {
 		return management.CreatedGateway{}, problem(422, "INVALID_GATEWAY", "")
 	}
 	id := uuid()
@@ -109,25 +92,34 @@ func (r *request) createGateway(_ *http.Request, b management.GatewayInput) (man
 }
 func (r *request) listGateways(_ *http.Request) (management.GatewayList, error) {
 	ctx := r.Context()
-	rows, err := r.DB.QueryContext(ctx, "SELECT id,provider,enabled,created_at,current,mode FROM gateway_settings WHERE shop_id=$1 ORDER BY created_at DESC,id", r.scope)
+	rows, err := r.DB.QueryContext(ctx, "SELECT id,provider,enabled,created_at,current,mode,COALESCE(fingerprint,'') FROM gateway_settings WHERE shop_id=$1 ORDER BY created_at DESC,id", r.scope)
 	if err != nil {
 		return management.GatewayList{}, err
 	}
 	defer rows.Close()
-	out := management.GatewayList{Capabilities: object{"local_gateway_testing": true, "self_service_connection": false}}
+	testing := false
+	for name, g := range r.config.Gateways {
+		if g.Sandbox && g.valid(name) {
+			testing = true
+			break
+		}
+	}
+	out := management.GatewayList{Capabilities: object{"local_gateway_testing": testing, "self_service_connection": false}}
 	for rows.Next() {
-		var id, p, mode string
+		var id, p, mode, fingerprint string
 		var enabled, current bool
 		var created time.Time
-		if err = rows.Scan(&id, &p, &enabled, &created, &current, &mode); err != nil {
+		if err = rows.Scan(&id, &p, &enabled, &created, &current, &mode, &fingerprint); err != nil {
 			return management.GatewayList{}, err
 		}
 		status := "connected"
-		if mode == "mock" || mode == "custom_sandbox" || mode != p && mode != "custom" {
+		if payments.TestMode(mode) {
 			status = "test_ready"
 		}
 		out.Versions = append(out.Versions, management.GatewayVersion{ID: id, Provider: p, Created: created, Status: status, Mode: mode})
 		if current {
+			g, ok := r.config.Gateways[p]
+			enabled = enabled && ok && g.fingerprint() == fingerprint && g.mode(p) == mode
 			out.Methods = append(out.Methods, management.Method{Provider: p, Enabled: enabled, Version: id, Status: status})
 		}
 	}

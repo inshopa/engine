@@ -159,6 +159,13 @@ func New(db *sql.DB, c Config) (*Server, error) {
 			seen[k] = true
 		}
 		for k, g := range shop.Gateways {
+			if k == "snapppay" && g.Sandbox {
+				for _, prior := range shop.PreviousGateways[k] {
+					if prior.Endpoint == "" && !prior.Sandbox && prior.snappBase() == g.snappBase() {
+						return nil, fmt.Errorf("gateway settings for %s: stage must differ from production", k)
+					}
+				}
+			}
 			if !identifier.MatchString(k) || !g.valid(k) {
 				return nil, fmt.Errorf("gateway settings for %s", k)
 			}

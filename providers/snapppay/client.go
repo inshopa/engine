@@ -91,10 +91,42 @@ func ValidRedirect(raw string) bool {
 	return host == "snapppay.ir" || strings.HasSuffix(host, ".snapppay.ir")
 }
 
+const ProductionURL = "https://api.snapppay.ir"
+
+// Base selects the configured environment. A stage must not resolve to the
+// default or configured production origin, including alternate URL spellings.
+func Base(live, stage string, test bool) string {
+	if live == "" && test {
+		live = ProductionURL
+	}
+	prod := ServiceURL(live)
+	if !test || prod == "" {
+		return prod
+	}
+	target := ServiceURL(stage)
+	if target == "" || target == prod || target == ServiceURL(ProductionURL) {
+		return ""
+	}
+	return target
+}
+
 // Base URLs are operator-configured from the merchant portal, separately for each environment.
 func ServiceURL(raw string) string {
 	u, e := url.ParseRequestURI(strings.TrimSpace(raw))
-	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || strings.ContainsAny(raw, "#\\") || u.User != nil {
+		return ""
+	}
+	if u.Port() != "" {
+		port, err := strconv.ParseUint(u.Port(), 10, 16)
+		if err != nil || port == 0 || strconv.Itoa(int(port)) != u.Port() {
+			return ""
+		}
+		if port == 443 {
+			u.Host = strings.TrimSuffix(u.Host, ":443")
+		}
+	}
+	u.Host = strings.ToLower(strings.TrimSuffix(u.Host, "."))
+	if u.Host == "" || strings.HasSuffix(u.Host, ":") {
 		return ""
 	}
 	switch strings.TrimRight(u.Path, "/") {

@@ -147,7 +147,7 @@ func (r *request) load(key string) (operation, string, error) {
 	if !ok || g.fingerprint() != fingerprint {
 		found := false
 		for _, old := range r.config.PreviousGateways[a.Provider] {
-			if old.valid(a.Provider) && old.fingerprint() == fingerprint {
+			if old.validHistorical(a.Provider) && old.fingerprint() == fingerprint {
 				r.config.Gateways = maps.Clone(r.config.Gateways)
 				r.config.Gateways[a.Provider] = old
 				g = old
@@ -167,7 +167,7 @@ func (r *request) load(key string) (operation, string, error) {
 		return a, status, invalid
 	}
 	a.Return = d.Return
-	if g.Endpoint == "" && (a.Provider == "digipay" || a.Provider == "behpardakht") {
+	if g.Endpoint == "" && payments.ReceiptCandidates(a.Provider) {
 		for _, candidate := range d.Candidates {
 			if len(candidate) == 0 {
 				continue
@@ -253,8 +253,7 @@ func (r *request) executePayment(key, status string, g Gateway, a operation) boo
 		return err
 	}
 	if a.Operation == "start" && g.Endpoint == "" {
-		switch a.Provider {
-		case "digipay", "snapppay", "torobpay", "payping", "pasargad":
+		if payments.NeedsBasket(a.Provider) {
 			basket, err := commercepg.New(r.DB).PaymentBasket(ctx, a.Scope, a.Order, g.Snapp.Category)
 			if err != nil {
 				return r.persistStart(a, payments.StartResult{State: payments.NotStarted}) == nil
@@ -327,7 +326,7 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 		respond(w, object{"status": status, "attempt": key}, nil)
 		return
 	}
-	if (a.Provider == "digipay" || a.Provider == "behpardakht" || a.Provider == "snapppay") && req.Method != "POST" {
+	if payments.PostReturn(a.Provider) && req.Method != "POST" {
 		respond(w, nil, invalid)
 		return
 	}
@@ -362,7 +361,7 @@ func (s *Server) callback(w http.ResponseWriter, req *http.Request) {
 			respond(w, nil, e)
 			return
 		}
-	} else if status != "pending" && !late && !(status == "unknown" && r.config.Gateways[a.Provider].Endpoint == "" && (a.Provider == "digipay" || a.Provider == "behpardakht" || a.Provider == "snapppay")) {
+	} else if status != "pending" && !late && !(status == "unknown" && r.config.Gateways[a.Provider].Endpoint == "" && payments.PostReturn(a.Provider)) {
 		respond(w, nil, conflict)
 		return
 	}

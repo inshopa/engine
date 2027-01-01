@@ -122,12 +122,16 @@ func testDigi(t *testing.T, s *Server, shop, key string, checkout func() (int, o
 	callback("1", 400)
 	cfg := s.Config.Shops[shop]
 	cfg.PreviousGateways = map[string][]Gateway{"digipay": {cfg.Gateways["digipay"]}}
-	cfg.Gateways["digipay"] = Gateway{Endpoint: "https://shop.example", Secret: id() + id(), Inquiry: true}
+	rotated := cfg.Gateways["digipay"]
+	rotated.Digi.Username = "rotated"
+	cfg.Gateways["digipay"] = rotated
 	s.Config.Shops[shop] = cfg
 	next, err := New(s.DB, s.Config)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Simulate a conflicting map from before built-in names were reserved.
+	next.Config.Shops[shop].Gateways["digipay"] = Gateway{Endpoint: "https://shop.example", Secret: id() + id(), Inquiry: true}
 	next.paymentTransport = s.paymentTransport
 	s = next
 	check("")

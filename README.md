@@ -336,6 +336,10 @@ Configure each provider under `shops.<id>.gateways` using
 | `saman` | Local simulation only, with `Sandbox` true. |
 | Custom key | Set `Endpoint` and `Secret` to match the SDK handler. Set `Inquiry`, `Cancel` and `Refund` true only for implemented operations. |
 
+Set `Sandbox` explicitly for test connections. Only Zibal (merchant `zibal`), Zarinpal, SnappPay Stage, Bale test, Saman mock and separately named custom integrations accept it. Zibal rejects that test merchant in live mode. A custom endpoint cannot take a built-in identifier. Unsupported combinations fail during configuration validation before bootstrap.
+
+For SnappPay Stage use `Sandbox: true` and the explicit HTTPS `BaseURL` supplied by the provider for testing. A production URL is not a Stage default. The operator must check that any alternative hostname belongs to the intended environment. API endpoint selection and validation of the returned payment page are separate checks. Test fixtures never establish provider availability.
+
 Keep provider bindings stable for outstanding attempts. A callback goes to
 `/return/{shop}/{attempt}`. Confirmation depends on provider evidence.
 An ambiguous initiation is never automatically repeated. Inspect unresolved

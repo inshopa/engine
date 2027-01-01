@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"inshopa.ir/engine/core/payments"
@@ -35,6 +36,19 @@ func TestStartOutcome(t *testing.T) {
 }
 
 func TestRedirect(t *testing.T) {
+	for _, tc := range []struct{ mode, prefix, host string }{{"zarinpal", "A", "payment.zarinpal.com"}, {"zarinpal_sandbox", "S", "sandbox.zarinpal.com"}} {
+		for _, prefix := range []string{"A", "S"} {
+			authority := prefix + strings.Repeat("0", 35)
+			dest, _ := Redirect(tc.mode, authority, "", bankipg.DorsaCredential{})
+			want := ""
+			if prefix == tc.prefix {
+				want = "https://" + tc.host + "/pg/StartPay/" + authority
+			}
+			if dest != want {
+				t.Fatal(tc.mode, prefix, dest)
+			}
+		}
+	}
 	for _, mode := range []string{"zibal", "zibal_sandbox", "zarinpal", "payping", "parsian", "sadad", "irankish", "behpardakht", "pasargad", "snapppay", "torobpay", "digipay"} {
 		if dest, form := Redirect(mode, "", "https://wrong.example/test", bankipg.DorsaCredential{}); dest != "" || form != nil {
 			t.Fatal(mode, dest)

@@ -103,6 +103,7 @@ func TestPaypingReportRecovery(t *testing.T) {
 }
 
 type providerProbe struct {
+	stage                                    bool
 	reportOnly                               bool
 	closeDuringStart                         string
 	t                                        *testing.T
@@ -164,6 +165,9 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		}
 	}
 	code, out := checkout()
+	if p.stage && (out["provider_mode"] != "snapppay_stage" || out["payment_url"] != "https://fixture-stage.snapppay.ir/pay/session-1") {
+		t.Fatal("stage checkout mode or redirect", out["provider_mode"], out["payment_url"])
+	}
 	if p.name == "snapppay" && p.offers != 1 {
 		t.Fatalf("eligibility requests: %d", p.offers)
 	}
@@ -175,6 +179,11 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		t.Fatal("checkout", code, out, p.starts)
 	}
 	p.aid = out["attempt_id"].(string)
+	var bank bool
+	var stored string
+	if err := s.DB.QueryRow("SELECT bank_order_id IS NOT NULL,provider_mode FROM payment_attempts WHERE id=$1", p.aid).Scan(&bank, &stored); err != nil || bank != payments.RequiresBankOrder(p.name) || stored != out["provider_mode"] {
+		t.Fatal("attempt mode or bank ID", stored, bank, err)
+	}
 	callback := func() {
 		form := url.Values{"orderId": {p.aid}}
 		path := "/return/" + shop + "/" + p.aid
@@ -290,7 +299,9 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 		if p.name == "behpardakht" {
 			cfg := s.Config.Shops[shop]
 			cfg.PreviousGateways = map[string][]Gateway{p.name: {cfg.Gateways[p.name]}}
-			cfg.Gateways[p.name] = Gateway{Endpoint: "https://shop.example", Secret: id() + id(), Inquiry: true}
+			rotated := cfg.Gateways[p.name]
+			rotated.Mellat.Username = "rotated"
+			cfg.Gateways[p.name] = rotated
 			s.Config.Shops[shop] = cfg
 			p.duplicate = callback
 			// Only the early receipt is available after restart.
@@ -467,6 +478,9 @@ func (p *providerProbe) track() string {
 	return "7123"
 }
 func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
+	if p.stage && (req.URL.Scheme != "https" || req.URL.Host != "fixture-stage.snapppay.ir") {
+		p.t.Fatal("stage used incorrect destination")
+	}
 	path := req.URL.Path
 	if strings.HasSuffix(path, "/oauth/token") {
 		return reply(`{"access_token":"test"}`)
@@ -567,10 +581,13 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 		case "/api/online/payment/v1/token":
 			p.state = "PENDING"
 			host := "api.snapppay.ir"
+			if p.stage {
+				host = "fixture-stage.snapppay.ir"
+			}
 			if p.name == "torobpay" {
 				host = "cpg.torobpay.com"
 			}
-			return p.start(`{"successful":true,"response":{"paymentToken":"token","paymentPageUrl":"https://` + host + `/pay/session-1","amount":10100}}`)
+			return p.start(`{"successful":true,"response":{"paymentToken":"token-` + host + `","paymentPageUrl":"https://` + host + `/pay/session-1","amount":10100}}`)
 		case "/api/online/payment/v1/status":
 			p.reads++
 			return reply(fmt.Sprintf(`{"successful":true,"response":{"status":%q,"transactionId":%q,"amount":10100}}`, p.state, txn))

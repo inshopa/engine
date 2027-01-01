@@ -161,7 +161,7 @@ func (r *request) snappOffer(total int64) *snapppay.Offer {
 	if g.Endpoint != "" {
 		return nil
 	}
-	return reconcile.Offer(r.Context(), snapppay.Client{Transport: r.paymentTransport}, snapppay.ServiceURL(g.BaseURL), g.Snapp, total)
+	return reconcile.Offer(r.Context(), snapppay.Client{Transport: r.paymentTransport}, g.snappBase(), g.Snapp, total)
 }
 func (r *request) methods() ([]string, error) {
 	methods, err := r.paymentMethods()
@@ -178,19 +178,19 @@ func (r *request) paymentMethods() ([]reconcile.Method, error) {
 	if r.tx != nil {
 		db = r.tx
 	}
-	rows, err := db.QueryContext(r.Context(), "SELECT provider,fingerprint FROM gateway_settings WHERE shop_id=$1 AND current AND enabled ORDER BY provider", r.scope)
+	rows, err := db.QueryContext(r.Context(), "SELECT provider,fingerprint,mode FROM gateway_settings WHERE shop_id=$1 AND current AND enabled ORDER BY provider", r.scope)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	methods := []reconcile.Method{}
 	for rows.Next() {
-		var name, fingerprint string
-		if err = rows.Scan(&name, &fingerprint); err != nil {
+		var name, fingerprint, mode string
+		if err = rows.Scan(&name, &fingerprint, &mode); err != nil {
 			return nil, err
 		}
-		if g, ok := r.config.Gateways[name]; ok && g.fingerprint() == fingerprint {
-			methods = append(methods, reconcile.Method{Provider: name, Mode: g.mode(name)})
+		if g, ok := r.config.Gateways[name]; ok && g.fingerprint() == fingerprint && mode == g.mode(name) {
+			methods = append(methods, reconcile.Method{Provider: name, Mode: mode})
 		}
 	}
 	return methods, rows.Err()
