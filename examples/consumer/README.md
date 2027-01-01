@@ -15,3 +15,8 @@ it discards the in-memory attempt, reloads evidence from SQL, then checks the
 charge, reservation, available stock and paid occurrence after replay.
 TestRetryUsesPurchaseSnapshot changes the catalog price and checks both the
 amount of the retry and the unchanged quantity of the original reservation.
+
+TestMellat saves the verified receipt before settlement, loses the first
+settlement response and reopens the database. It resumes settlement without
+another verification. Both recovery tests count starts, charges, consumed
+reservations and paid events separately. The independent consumer is sequential.
