@@ -93,6 +93,14 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 			return
 		}
 		if op.Operation == "refund" || op.Operation == "refund-inquiry" {
+			if tc.hold == "refund" {
+				if op.OperationID != "refund:queued" || op.Amount != 100 || op.Operation != "refund" {
+					t.Error("wrong reviewed refund")
+				}
+				refunds.Add(1)
+				json.NewEncoder(w).Encode(result{OperationID: op.OperationID, Amount: op.Amount, Reference: op.Reference, Outcome: "success"})
+				return
+			}
 			if (op.OperationID != "refund:refund1" && op.OperationID != "refund:refund-race") || op.Amount != 11000 {
 				t.Error("wrong refund identity")
 			}
@@ -825,6 +833,17 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 		if err := db.QueryRow("SELECT count(*) FROM settled_refunds WHERE payment_attempt_id=$1", aid).Scan(&actual); err != nil || actual != 0 || hits.Load() != before {
 			t.Fatal(actual, err, hits.Load())
 		}
+		storefronttest.Review(t, db, shop, aid, "refund:queued")
+		for range 2 {
+			run("refund", "queued")
+			run("refund", "missing")
+		}
+		if v := ok("refund-status", "", object{"key": "missing"}); v["status"] != "held" {
+			t.Fatal(v)
+		}
+		if err := db.QueryRow("SELECT coalesce(sum(amount_irr),0) FROM settled_refunds WHERE payment_attempt_id=$1", aid).Scan(&actual); err != nil || actual != 100 || hits.Load() != before+1 || refunds.Load() != 1 {
+			t.Fatal("review isolation", actual, err, hits.Load(), refunds.Load())
+		}
 		return
 	}
 	var alerts int
@@ -1057,6 +1076,18 @@ func TestSharedManagement(t *testing.T) {
 		if rec.Code != 401 {
 			t.Fatal("foreign access", rec.Code)
 		}
+	}
+	if s.storage != nil {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		q.Set("search_path", "engine,pg_catalog")
+		u.RawQuery = q.Encode()
+		t.Run("lost_commit", func(t *testing.T) {
+			contracttest.ImageCommit(t, h, &s.DB, u.String(), shop, map[string]string{"Authorization": "Bearer " + key}, func() error { return s.cleanupImages(t.Context()) })
+		})
 	}
 	contracttest.Seller(t, h, shop, map[string]string{"Authorization": "Bearer " + key}, contracttest.Preconfigured, s.storage != nil, s.DB)
 	if err := s.cleanupImages(t.Context()); err != nil {
