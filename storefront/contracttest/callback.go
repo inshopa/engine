@@ -127,19 +127,34 @@ func WalletHeld(t *testing.T, db *sql.DB, id string) {
 	Review(t, db, shop, id, "bale")
 }
 
-func LostPayping(t *testing.T, db *sql.DB, id string, send func(bool), work func(), counts func() Calls) {
+// PaypingProbe verifies a second, unresolved receipt cannot displace the
+// original. The newest candidate fails even on the successful recovery pass.
+func PaypingProbe(t *testing.T, call int, id int64) bool {
 	t.Helper()
-	for i := 1; i <= 2; i++ {
-		send(i == 1)
-		counts().Expect(t, "lost PayPing", Calls{Start: 1, Verify: i, Read: i})
+	want := []int64{456, 789, 456, 789, 456, 789, 456}
+	if call < 1 || call > len(want) || want[call-1] != id {
+		t.Fatalf("Verify #%d unexpected receipt %d", call, id)
+	}
+	return call == len(want)
+}
+
+func LostPayping(t *testing.T, db *sql.DB, id string, send func(string), work func(), counts func() Calls) {
+	t.Helper()
+	for i, receipt := range []string{"456", "789", ""} {
+		send(receipt)
+		counts().Expect(t, "lost PayPing", Calls{Start: 1, Verify: 2*i + 1, Read: i + 1})
 		var kept bool
-		if err := db.QueryRow("SELECT payping_candidate=456 AND status='pending' AND NOT EXISTS(SELECT 1 FROM verified_charges WHERE attempt_id=$1) FROM payment_attempts WHERE id=$1", id).Scan(&kept); err != nil || !kept {
-			t.Fatal("lost receipt", kept, err)
+		expected := "{789,456}"
+		if i == 0 {
+			expected = "{456}"
+		}
+		if err := db.QueryRow("SELECT payping_candidates=$2::bigint[] AND status='pending' AND NOT EXISTS(SELECT 1 FROM verified_charges WHERE attempt_id=$1) FROM payment_attempts WHERE id=$1", id, expected).Scan(&kept); err != nil || !kept {
+			t.Fatal("lost receipts", kept, err)
 		}
 	}
 	work()
-	PaymentReplay(t, db, id, true, func() { send(false) })
-	counts().Expect(t, "recovered PayPing", Calls{Start: 1, Verify: 3, Read: 2})
+	PaymentReplay(t, db, id, true, func() { send("") })
+	counts().Expect(t, "recovered PayPing", Calls{Start: 1, Verify: 7, Read: 3})
 }
 
 // Review exercises the privileged operator procedure, never a public endpoint.

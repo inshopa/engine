@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"fmt"
+	"inshopa.ir/engine/providers/digipay"
+	"net/http"
 
 	shared "inshopa.ir/engine/providers/reconcile/contracttest"
 	"io"
@@ -109,7 +111,8 @@ func (f fixture) must(e error) {
 		f.Fatal(e)
 	}
 }
-func purchase(t *testing.T, mode string) fixture {
+func purchase(t *testing.T, mode string) fixture { return preparePurchase(t, mode).place() }
+func preparePurchase(t *testing.T, mode string) fixture {
 	dsn := os.Getenv("ENGINE_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Fatal("requires disposable ENGINE_TEST_DATABASE_URL")
@@ -145,6 +148,10 @@ func purchase(t *testing.T, mode string) fixture {
 		_, e = db.Exec(q, shop)
 		f.must(e)
 	}
+	return f
+}
+func (f fixture) place() fixture {
+	t, mode := f.T, f.mode
 	ctx := t.Context()
 	var quote orders.Quote
 	f.must(f.within(ctx, func(s store) error {
@@ -196,7 +203,9 @@ func (f fixture) run(g r.Account, clients r.Clients, candidates []url.Values) er
 	if g.Mode.Name == "" {
 		g.Mode = mustMode(f.T, a.Mode)
 	}
-	x := r.Execution{Shop: shop, Account: g, Clients: clients, Attempt: a, Order: f.key.OrderID, URL: target}
+	var callback string
+	f.must(f.db.QueryRow("SELECT callback_url FROM payment_attempts WHERE shop_id=$1 AND id=$2", shop, a.Attempt).Scan(&callback))
+	x := r.Execution{Shop: shop, Account: g, Clients: clients, Attempt: a, Order: f.key.OrderID, URL: callback}
 	x.Receipts.Candidates = candidates
 	x.Receipts.Reject = f.reject
 	claim := func() (bool, error) {
@@ -294,5 +303,22 @@ func TestRetryUsesPurchaseSnapshot(t *testing.T) {
 	f.must(f.db.QueryRow("SELECT (SELECT count(*) FROM payment_attempts WHERE expected_amount_irr=10100),(SELECT count(*) FROM inventory_reservations WHERE status='held'),(SELECT stock_available FROM product_variants)").Scan(&attempts, &held, &stock))
 	if attempts != 2 || held != 1 || stock != 2 {
 		t.Fatal(attempts, held, stock)
+	}
+}
+
+func TestStoredDigiPreflight(t *testing.T) {
+	for _, name := range []string{"mobile", "http"} {
+		t.Run(name, func(t *testing.T) {
+			f := preparePurchase(t, "digipay")
+			shared.StoredDigiPreflight(t, f.db, name, func(rt http.RoundTripper) string {
+				f = f.place()
+				g := r.Account{Mode: mustMode(t, f.mode), Digi: digipay.Credentials{ClientID: "example", ClientSecret: "private", Username: "test", Password: "test"}}
+				clients, release, err := g.Connect(rt)
+				f.must(err)
+				defer release()
+				f.must(f.run(g, clients, nil))
+				return f.key.AttemptID
+			})
+		})
 	}
 }

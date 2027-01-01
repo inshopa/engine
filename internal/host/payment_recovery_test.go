@@ -282,11 +282,11 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 	}
 	if p.lostPing {
 		send := directReturn(s, shop, p.aid)
-		contracttest.LostPayping(t, s.DB, p.aid, func(first bool) {
+		contracttest.LostPayping(t, s.DB, p.aid, func(candidate string) {
 			form := url.Values{}
-			if first {
+			if candidate != "" {
 				form.Set("paymentCode", "10304221-27c9-4bf8-a012-909acb3fa00c")
-				form.Set("paymentRefId", "456")
+				form.Set("paymentRefId", candidate)
 			}
 			if code := send(form); code != 200 {
 				t.Fatal(code)
@@ -672,7 +672,7 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 		case "/v3/report/" + code:
 			p.reads++
 			if p.lostPing {
-				if p.reads == 2 {
+				if p.reads >= 2 {
 					return reply(fmt.Sprintf(`{"paymentStatus":15,"code":%q,"clientRefId":%q,"amount":9999,"refId":"456"}`, code, p.aid))
 				}
 				return nil, context.DeadlineExceeded
@@ -692,10 +692,10 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 			p.verifies++
 			if p.lostPing {
 				var body struct{ PaymentRefID int64 }
-				if json.NewDecoder(req.Body).Decode(&body) != nil || body.PaymentRefID != 456 {
+				if json.NewDecoder(req.Body).Decode(&body) != nil {
 					p.t.Fatal("wrong receipt")
 				}
-				if p.verifies == 3 {
+				if contracttest.PaypingProbe(p.t, p.verifies, body.PaymentRefID) {
 					p.state = "paid"
 				}
 			}

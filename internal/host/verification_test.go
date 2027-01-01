@@ -40,3 +40,20 @@ func TestSharedVerification(t *testing.T) {
 func TestBuyerRefresh(t *testing.T) {
 	testCheckout(t, checkoutCase{provider: "zibal", gateway: recoveryGateway(t, "zibal"), refresh: true})
 }
+
+func TestStoredDigiPreflight(t *testing.T) {
+	for _, name := range []string{"mobile", "http"} {
+		t.Run(name, func(t *testing.T) {
+			testCheckout(t, checkoutCase{provider: "digipay", gateway: testDigiGateway(), run: func(t *testing.T, s *Server, shop, key string, checkout func() (int, object)) {
+				shared.StoredDigiPreflight(t, s.DB, name, func(rt http.RoundTripper) string {
+					s.paymentTransport = rt
+					status, o := checkout()
+					if status != 200 {
+						t.Fatal(status, o)
+					}
+					return o["attempt_id"].(string)
+				})
+			}})
+		})
+	}
+}

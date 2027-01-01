@@ -31,9 +31,10 @@ and schedules work. The sample uses a local replacement for the Engine module.
 - TestEarlyReceipts stores three Mellat candidates before the token arrives.
   A restart reloads them, and a lost settlement response does not trigger a
   second verification of the confirmed receipt.
-- TestPaypingLost retains the receipt through an inconclusive report and an
+- TestPaypingLost retains both receipt candidates through an inconclusive report and an
   empty return. TestTrackingRecovery separates DigiPay tracking codes from
   the purchase ticket and retries only unresolved evidence.
+- TestStoredDigiPreflight checks that an invalid saved mobile or HTTP callback fails before login and leaves no charge.
 - TestGatewayModes checks mode selection for 13 providers. The example runs
   purchase recovery for the four providers above. Other provider transports,
   bot authentication, dashboards and production job leases belong to the

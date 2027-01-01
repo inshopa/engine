@@ -14,11 +14,15 @@ import (
 
 type pingProof struct {
 	calls, reports int
+	valid          int64
 	report         payping.Report
 }
 
 func (p *pingProof) Verify(_ context.Context, token, code string, n, amount int64) (payping.Payment, error) {
 	p.calls++
+	if p.valid == n {
+		return payping.Payment{Code: code, ClientRefID: "attempt", Amount: amount / 10, PaymentRefID: n}, nil
+	}
 	return payping.Payment{Code: code, ClientRefID: "attempt", Amount: amount/10 + 1, PaymentRefID: n}, nil
 }
 func (p *pingProof) Report(context.Context, string, string) (payping.Report, error) {
@@ -27,6 +31,15 @@ func (p *pingProof) Report(context.Context, string, string) (payping.Report, err
 }
 
 func TestVerificationEvidence(t *testing.T) {
+	for _, ids := range [][]int64{{789, 456}, {456, 789}} {
+		probe := pingProof{valid: 456}
+		var removed []int64
+		result, err := Payping(t.Context(), &probe, "token", "abc", "attempt", 10000, ids, func(id int64) error { removed = append(removed, id); return nil })
+		if err != nil || result != "success" || probe.reports != 0 || probe.calls != len(removed)+1 || (ids[0] == 789 && (len(removed) != 1 || removed[0] != 789)) || (ids[0] == 456 && len(removed) != 0) {
+			t.Fatal(result, err, probe, removed)
+		}
+	}
+
 	for _, form := range []url.Values{{"paymentCode": {"abc"}, "paymentRefId": {"42"}}, {"data": {`{"paymentCode":"abc","paymentRefId":42}`}, "status": {"1"}}} {
 		n, err := PaypingReceipt(form, form, "abc")
 		if err != nil || n != 42 {
@@ -42,7 +55,7 @@ func TestVerificationEvidence(t *testing.T) {
 	status := 5
 	p := pingProof{report: payping.Report{Payment: payping.Payment{Code: "abc", Amount: 10000, ClientRefID: "attempt"}, Status: &status, RefID: "42"}}
 	for _, want := range []string{"pending", "success", "pending"} {
-		out, _, err := Payping(t.Context(), &p, "token", "abc", "attempt", 10000, 42)
+		out, err := Payping(t.Context(), &p, "token", "abc", "attempt", 10000, []int64{42}, nil)
 		if err != nil || out != want || p.calls != 1 || p.reports != 1 {
 			t.Fatal(out, err, p)
 		}

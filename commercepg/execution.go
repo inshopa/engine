@@ -19,7 +19,7 @@ func (s Store) ExecutePayment(ctx context.Context, x reconcile.Execution, cycle 
 		return s.PaymentBasket(ctx, x.Shop, x.Order, category)
 	}
 	x.Receipts.Save = func(n int64) error { return s.SaveMellatReceipt(ctx, x.Shop, a.Attempt, a.Reference, n) }
-	x.Receipts.RememberPayping = func(n int64) (int64, error) { return s.PaypingCandidate(ctx, x.Shop, a.Attempt, a.Reference, n) }
+	x.Receipts.RememberPayping = func(n int64) ([]int64, error) { return s.PaypingCandidate(ctx, x.Shop, a.Attempt, a.Reference, n) }
 	x.Receipts.ForgetPayping = func(n int64) error { return s.ForgetPayping(ctx, x.Shop, a.Attempt, n) }
 	return x.Execute(ctx, cycle)
 }

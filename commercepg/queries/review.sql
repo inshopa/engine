@@ -11,11 +11,14 @@ SELECT EXISTS(SELECT 1 FROM payment_operation_reviews
  AND operation=sqlc.arg(operation) AND reviewed_at IS NULL);
 
 -- name: RememberPayping :one
-UPDATE payment_attempts SET payping_candidate=coalesce(sqlc.narg(candidate)::bigint,payping_candidate)
+UPDATE payment_attempts SET payping_candidates=CASE
+    WHEN sqlc.arg(candidate)::bigint > 0 AND NOT sqlc.arg(candidate)::bigint = ANY(payping_candidates)
+    THEN array_prepend(sqlc.arg(candidate)::bigint,payping_candidates)
+    ELSE payping_candidates END
 WHERE shop_id=sqlc.arg(shop_id) AND id=sqlc.arg(attempt_id) AND provider='payping'
 AND provider_reference=sqlc.arg(reference)::text AND status IN ('pending','unknown','failed')
-RETURNING coalesce(payping_candidate,0)::bigint AS receipt;
+RETURNING payping_candidates;
 
 -- name: ForgetPayping :exec
-UPDATE payment_attempts SET payping_candidate=NULL
-WHERE shop_id=sqlc.arg(shop_id) AND id=sqlc.arg(attempt_id) AND payping_candidate=sqlc.arg(candidate)::bigint;
+UPDATE payment_attempts SET payping_candidates=array_remove(payping_candidates,sqlc.arg(candidate)::bigint)
+WHERE shop_id=sqlc.arg(shop_id) AND id=sqlc.arg(attempt_id) AND sqlc.arg(candidate)::bigint=ANY(payping_candidates);

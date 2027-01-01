@@ -131,14 +131,15 @@ type Basket struct {
 	Lines       []Line
 }
 type Receipts struct {
-	Tracking        []string
-	Candidates      []url.Values
-	Save            func(int64) error
-	Reject          func(string) error
-	SnappOK         bool
-	Payping         int64
-	RememberPayping func(int64) (int64, error)
-	ForgetPayping   func(int64) error
+	Tracking          []string
+	Candidates        []url.Values
+	Save              func(int64) error
+	Reject            func(string) error
+	SnappOK           bool
+	Payping           int64
+	candidatesPayping []int64
+	RememberPayping   func(int64) ([]int64, error)
+	ForgetPayping     func(int64) error
 }
 
 func (x Execution) submit(ctx context.Context) (p.StartResult, error) {
@@ -223,18 +224,10 @@ func (x Execution) check(ctx context.Context) (p.Evidence, error) {
 		if c.Payping == nil {
 			return v, ErrConfiguration
 		}
-		if r.RememberPayping != nil {
-			r.Payping, err = r.RememberPayping(r.Payping)
-			if err != nil {
-				return v, err
-			}
-		}
-		var discard bool
-		v.Outcome, discard, err = Payping(ctx, c.Payping, g.Merchant, a.Reference, a.Attempt, a.Amount, r.Payping)
-		if err == nil && discard && r.Payping > 0 && r.ForgetPayping != nil {
-			if e := r.ForgetPayping(r.Payping); e != nil {
-				return v, e
-			}
+		v.Outcome, err = Payping(ctx, c.Payping, g.Merchant, a.Reference, a.Attempt, a.Amount, r.candidatesPayping, r.ForgetPayping)
+		var storage *receiptError
+		if errors.As(err, &storage) {
+			return v, storage.error
 		}
 	case "snapppay":
 		v.Outcome, err = CheckSnapp(ctx, c.Snapp, g.SnappBase, g.Snapp, a.Reference, a.Attempt, r.SnappOK, a.Status == "failed")
@@ -321,6 +314,20 @@ func (x Execution) Execute(ctx context.Context, c p.Cycle) (bool, error) {
 	}
 	if c.Apply != nil {
 		c.Check = func(string) (p.Evidence, error) {
+			// Persist before opening credentials. A temporary decryption error
+			// must not consume the only callback for this payment.
+			a := x.Attempt
+			if a.Mode == "payping" && a.Reference != "" && a.Status != "verified" {
+				if r.RememberPayping != nil {
+					ids, e := r.RememberPayping(r.Payping)
+					if e != nil {
+						return p.Evidence{}, e
+					}
+					x.Receipts.candidatesPayping = ids
+				} else if r.Payping > 0 {
+					x.Receipts.candidatesPayping = []int64{r.Payping}
+				}
+			}
 			if x.Open != nil {
 				closeClient, e := x.Open(&x)
 				if closeClient != nil {

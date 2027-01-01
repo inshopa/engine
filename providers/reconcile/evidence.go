@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"strconv"
 
 	"inshopa.ir/engine/providers/payping"
@@ -82,50 +83,55 @@ type PaypingClient interface {
 }
 
 // Report is in rials, verification is in tomans.
-// The second result permits retiring a contradicted candidate. Neither
+// Retire only the individual candidate contradicted by Verify. Neither
 // a transport failure nor an inconclusive report disproves a receipt.
-func Payping(ctx context.Context, c PaypingClient, token, code, attempt string, amount, receipt int64) (string, bool, error) {
+func Payping(ctx context.Context, c PaypingClient, token, code, attempt string, amount int64, receipts []int64, forget func(int64) error) (string, error) {
 	if !payping.ValidAmountIRR(amount) {
-		return "unknown", false, nil
+		return "unknown", nil
 	}
 	verify := func(n int64) (bool, error) {
 		y, e := c.Verify(ctx, token, code, n, amount)
 		return e == nil && y.ClientRefID == attempt && y.Code == code && y.Amount == amount/10 && y.PaymentRefID == n, e
 	}
-	discard := false
-	if receipt > 0 {
+	for _, receipt := range receipts {
 		ok, err := verify(receipt)
-		discard = err == nil && !ok
 		if ok {
-			return "success", false, nil
+			return "success", nil
+		}
+		if err == nil && forget != nil {
+			if e := forget(receipt); e != nil {
+				return "", &receiptError{e}
+			}
 		}
 	}
 	v, e := c.Report(ctx, token, code)
 	if e != nil {
-		return "", false, e
+		return "", e
 	}
 	if v.Code != code || v.ClientRefID != attempt || v.Amount != amount || v.Status == nil {
-		return "pending", discard, nil
+		return "pending", nil
 	}
 	switch *v.Status {
 	case 10, 30:
-		return "failed", true, nil
+		return "failed", nil
 	case 15, 25:
-		return "success", false, nil
+		return "success", nil
 	case 5:
 		n, err := strconv.ParseInt(v.RefID, 10, 64)
-		if err == nil && n > 0 && n != receipt {
+		if err == nil && n > 0 && !slices.Contains(receipts, n) {
 			ok, err := verify(n)
 			if err != nil {
-				return "", false, err
+				return "", err
 			}
 			if ok {
-				return "success", false, nil
+				return "success", nil
 			}
 		}
 	}
-	return "pending", discard, nil
+	return "pending", nil
 }
+
+type receiptError struct{ error }
 
 var ErrWrongReference = errors.New("payment reference mismatch")
 var ErrInvalidReturn = errors.New("malformed payment callback")

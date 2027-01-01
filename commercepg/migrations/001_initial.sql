@@ -159,7 +159,7 @@ CREATE TABLE payment_attempts (
     bank_order_id bigint,
     saman_ref_num text,
     mellat_sale_reference_id bigint,
-    payping_candidate bigint CHECK (payping_candidate IS NULL OR (provider='payping' AND payping_candidate>0)),
+    payping_candidates bigint[] NOT NULL DEFAULT '{}' CHECK (cardinality(payping_candidates)=0 OR (provider='payping' AND 0 < ALL(payping_candidates) AND array_position(payping_candidates,NULL) IS NULL)),
     digipay_ticket text,
     redirect_url text,
     CONSTRAINT gateway_redirect_pair CHECK ((((provider = 'digipay'::text) AND (((digipay_ticket IS NULL) AND (redirect_url IS NULL)) OR ((digipay_ticket IS NOT NULL) AND (btrim(digipay_ticket) <> ''::text) AND (redirect_url IS NOT NULL) AND (btrim(redirect_url) <> ''::text)))) OR ((provider = ANY (ARRAY['torobpay'::text, 'snapppay'::text])) AND (digipay_ticket IS NULL) AND (((provider_reference IS NULL) AND (redirect_url IS NULL)) OR ((provider_reference IS NOT NULL) AND (btrim(provider_reference) <> ''::text) AND (redirect_url IS NOT NULL) AND (btrim(redirect_url) <> ''::text)))) OR ((provider <> ALL (ARRAY['digipay'::text, 'torobpay'::text, 'snapppay'::text])) AND (digipay_ticket IS NULL) AND (redirect_url IS NULL)))),

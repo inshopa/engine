@@ -7,22 +7,23 @@ package dbquery
 
 import (
 	"context"
-	"database/sql"
+
+	"github.com/lib/pq"
 )
 
 const ForgetPayping = `-- name: ForgetPayping :exec
-UPDATE payment_attempts SET payping_candidate=NULL
-WHERE shop_id=$1 AND id=$2 AND payping_candidate=$3::bigint
+UPDATE payment_attempts SET payping_candidates=array_remove(payping_candidates,$1::bigint)
+WHERE shop_id=$2 AND id=$3 AND $1::bigint=ANY(payping_candidates)
 `
 
 type ForgetPaypingParams struct {
+	Candidate int64
 	ShopID    string
 	AttemptID string
-	Candidate int64
 }
 
 func (q *Queries) ForgetPayping(ctx context.Context, arg ForgetPaypingParams) error {
-	_, err := q.db.ExecContext(ctx, ForgetPayping, arg.ShopID, arg.AttemptID, arg.Candidate)
+	_, err := q.db.ExecContext(ctx, ForgetPayping, arg.Candidate, arg.ShopID, arg.AttemptID)
 	return err
 }
 
@@ -71,27 +72,30 @@ func (q *Queries) OperationHeld(ctx context.Context, arg OperationHeldParams) (b
 }
 
 const RememberPayping = `-- name: RememberPayping :one
-UPDATE payment_attempts SET payping_candidate=coalesce($1::bigint,payping_candidate)
+UPDATE payment_attempts SET payping_candidates=CASE
+    WHEN $1::bigint > 0 AND NOT $1::bigint = ANY(payping_candidates)
+    THEN array_prepend($1::bigint,payping_candidates)
+    ELSE payping_candidates END
 WHERE shop_id=$2 AND id=$3 AND provider='payping'
 AND provider_reference=$4::text AND status IN ('pending','unknown','failed')
-RETURNING coalesce(payping_candidate,0)::bigint AS receipt
+RETURNING payping_candidates
 `
 
 type RememberPaypingParams struct {
-	Candidate sql.NullInt64
+	Candidate int64
 	ShopID    string
 	AttemptID string
 	Reference string
 }
 
-func (q *Queries) RememberPayping(ctx context.Context, arg RememberPaypingParams) (int64, error) {
+func (q *Queries) RememberPayping(ctx context.Context, arg RememberPaypingParams) ([]int64, error) {
 	row := q.db.QueryRowContext(ctx, RememberPayping,
 		arg.Candidate,
 		arg.ShopID,
 		arg.AttemptID,
 		arg.Reference,
 	)
-	var receipt int64
-	err := row.Scan(&receipt)
-	return receipt, err
+	var payping_candidates []int64
+	err := row.Scan(pq.Array(&payping_candidates))
+	return payping_candidates, err
 }

@@ -112,3 +112,31 @@ func Preflight(t *testing.T) {
 		})
 	}
 }
+
+// StoredDigiPreflight injects one invalid persisted input after checkout
+// admission. The trigger lives only in each test's disposable schema.
+func StoredDigiPreflight(t *testing.T, db *sql.DB, test string, start func(http.RoundTripper) string) {
+	t.Helper()
+	var setup, condition string
+	switch test {
+	case "mobile":
+		setup = `CREATE FUNCTION corrupt_phone() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.buyer_snapshot=jsonb_set(NEW.buyer_snapshot,'{phone}','"123"');RETURN NEW;END $$;
+ CREATE TRIGGER corrupt_phone BEFORE INSERT ON orders FOR EACH ROW EXECUTE FUNCTION corrupt_phone()`
+		condition = "o.buyer_snapshot->>'phone'='123'"
+	case "http":
+		setup = `CREATE FUNCTION corrupt_url() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.callback_url='http://shop.example/return';RETURN NEW;END $$;
+ CREATE TRIGGER corrupt_url BEFORE INSERT ON payment_attempts FOR EACH ROW EXECUTE FUNCTION corrupt_url()`
+		condition = "a.callback_url='http://shop.example/return'"
+	default:
+		t.Fatal(test)
+	}
+	if _, err := db.Exec(setup); err != nil {
+		t.Fatal(err)
+	}
+	transport := new(blocked)
+	id := start(transport)
+	var ok bool
+	if err := db.QueryRow(`SELECT a.provider='digipay' AND a.status='failed' AND a.initiated_at IS NOT NULL AND a.provider_reference IS NULL AND NOT EXISTS(SELECT 1 FROM verified_charges WHERE attempt_id=a.id) AND `+condition+` FROM payment_attempts a JOIN orders o ON o.id=a.order_id WHERE a.id=$1`, id).Scan(&ok); err != nil || !ok || transport.n != 0 {
+		t.Fatalf("failed attempt=%v outbound=%d err=%v", ok, transport.n, err)
+	}
+}
