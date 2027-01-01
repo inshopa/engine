@@ -120,6 +120,11 @@ func WalletHeld(t *testing.T, db *sql.DB, id string) {
  FROM payment_attempts a WHERE id=$1`, id).Scan(&ok); err != nil || !ok {
 		t.Fatal("wallet review", ok, err)
 	}
+	var shop string
+	if err := db.QueryRow("SELECT shop_id FROM payment_attempts WHERE id=$1", id).Scan(&shop); err != nil {
+		t.Fatal(err)
+	}
+	Review(t, db, shop, id, "bale")
 }
 
 func LostPayping(t *testing.T, db *sql.DB, id string, send func(bool), work func(), counts func() Calls) {
@@ -135,4 +140,21 @@ func LostPayping(t *testing.T, db *sql.DB, id string, send func(bool), work func
 	work()
 	PaymentReplay(t, db, id, true, func() { send(false) })
 	counts().Expect(t, "recovered PayPing", Calls{Start: 1, Verify: 3, Read: 2})
+}
+
+// Review exercises the privileged operator procedure, never a public endpoint.
+func Review(t *testing.T, db *sql.DB, shop, id, operation string) {
+	t.Helper()
+	for _, tc := range []struct {
+		shop, op string
+		want     int64
+	}{{"00000000-0000-0000-0000-000000000000", operation, 0}, {shop, "refund:unrelated", 0}, {shop, operation, 1}, {shop, operation, 0}} {
+		res, err := db.Exec("UPDATE payment_operation_reviews SET reviewed_at=now() WHERE shop_id=$1 AND attempt_id=$2 AND operation=$3 AND reviewed_at IS NULL", tc.shop, id, tc.op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != tc.want {
+			t.Fatal(n, err)
+		}
+	}
 }

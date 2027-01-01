@@ -38,7 +38,7 @@ func TestPaymentBasket(t *testing.T) {
 }
 
 func TestMissingOriginal(t *testing.T) {
-	for _, op := range []string{"cancel", "refund"} {
+	for _, op := range []string{"cancel", "queued-cancel", "local-cancel", "refund", "manual"} {
 		t.Run(op, func(t *testing.T) { testCheckout(t, checkoutCase{hold: op}) })
 	}
 }
@@ -116,7 +116,7 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 	defer endpoint.Close()
 	cfg := Config{PublicURL: "http://localhost:8080", Shops: map[string]Shop{shop: {
 		Key: key, StorefrontKey: id() + id(), IdentityIssuer: "example", Shipping: orders.ReadShippingRecord{OriginProvince: "a", OriginCity: "b", LocalFeeIrr: 100},
-		Cities: map[string][]string{"a": {"b"}}, Gateways: map[string]Gateway{"custom": {Secret: secret, Endpoint: endpoint.URL, Inquiry: true, Refund: true, Cancel: tc.hold == "cancel"}, "saman": {Sandbox: true}},
+		Cities: map[string][]string{"a": {"b"}}, Gateways: map[string]Gateway{"custom": {Secret: secret, Endpoint: endpoint.URL, Inquiry: true, Refund: tc.hold != "manual", Cancel: tc.hold == "cancel" || tc.hold == "queued-cancel"}, "saman": {Sandbox: true}},
 	}}}
 	if retryCase {
 		cfg.Shops[shop].Gateways["payping"] = Gateway{Merchant: id()}
@@ -727,7 +727,9 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 	original := gates["custom"]
 	other := original
 	other.Secret = id() + id()
-	if tc.hold == "cancel" {
+	other.Cancel = !original.Cancel
+	other.Refund = !original.Refund
+	if strings.HasSuffix(tc.hold, "cancel") {
 		if _, err := db.Exec("UPDATE payment_attempts SET status='pending' WHERE id=$1", aid); err != nil {
 			t.Fatal(err)
 		}
@@ -738,13 +740,27 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 				t.Fatal(code, v)
 			}
 		}
+		if tc.hold == "queued-cancel" {
+			gates["custom"] = original
+		}
 		cancel()
+		gates["custom"] = other
 		run("cancel", aid)
 		gates["custom"] = original
 		run("cancel", aid)
 		var held bool
 		if err := db.QueryRow("SELECT status='pending' AND EXISTS(SELECT 1 FROM payment_operation_reviews WHERE attempt_id=$1 AND operation='cancel' AND reviewed_at IS NULL) FROM payment_attempts WHERE id=$1", aid).Scan(&held); err != nil || !held || hits.Load() != before {
 			t.Fatal("cancel review", err, held, hits.Load())
+		}
+		storefronttest.Review(t, db, shop, aid, "cancel")
+		run("cancel", aid)
+		run("cancel", aid)
+		var jobs int
+		if original.Cancel {
+			before++
+		}
+		if err := db.QueryRow("SELECT count(*) FROM jobs WHERE shop=$1 AND id=$2", shop, "cancel-"+aid).Scan(&jobs); err != nil || jobs != 0 || hits.Load() != before {
+			t.Fatal("cancel after review", jobs, err, hits.Load(), before)
 		}
 		return
 	}
@@ -771,6 +787,22 @@ func testCheckout(t *testing.T, tc checkoutCase) {
 	err = db.QueryRow("SELECT c.id,v.stock_available,(select coalesce(sum(quantity),0) from inventory_reservations where variant_id=v.id and status='held') FROM verified_charges c JOIN product_variants v ON c.shop_id=v.shop_id WHERE c.shop_id=$1 AND c.attempt_id=$2 AND c.disposition='accepted'", shop, aid).Scan(&charge, &stock, &held)
 	if err != nil || stock != 0 || held != 0 || starts.Load() != 1 {
 		t.Fatal("settlement", err, stock, held)
+	}
+	if tc.hold == "manual" {
+		gates["custom"] = other
+		ok("refund", "", object{"charge": charge, "amount": 100, "key": "manual"})
+		gates["custom"] = original
+		run("refund", "manual")
+		if code, _ := call("refund-confirm", "", object{"outcome": "success", "key": "manual"}); code != 409 {
+			t.Fatal(code)
+		}
+		storefronttest.Review(t, db, shop, aid, "refund:manual")
+		run("refund", "manual")
+		ok("refund-confirm", "", object{"outcome": "success", "key": "manual"})
+		if refunds.Load() != 0 {
+			t.Fatal("manual sent to gateway")
+		}
+		return
 	}
 	if tc.hold == "refund" {
 		before := hits.Load()

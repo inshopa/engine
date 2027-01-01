@@ -103,6 +103,7 @@ type operation struct {
 	BankOrder, MellatReceipt                                                    int64             `json:"-"`
 }
 type result struct {
+	discardReceipt                       bool
 	Reference, URL, Outcome, OperationID string
 	Form                                 map[string]string
 	Amount                               int64
@@ -173,7 +174,7 @@ func (g Gateway) call(ctx context.Context, a operation, transport http.RoundTrip
 		if e != nil {
 			return out, e
 		}
-		out.Outcome, err = reconcile.Payping(ctx, payping.Client{Transport: transport}, g.Merchant, ref, a.Attempt, a.Amount, receipt)
+		out.Outcome, out.discardReceipt, err = reconcile.Payping(ctx, payping.Client{Transport: transport}, g.Merchant, ref, a.Attempt, a.Amount, receipt)
 	case "snapppay":
 		valid := snapppay.ValidReturn(a.Return, a.Attempt, a.Amount) && a.Return.Get("state") == "OK"
 		out.Outcome, err = reconcile.CheckSnapp(ctx, snapppay.Client{Transport: transport}, g.snappBase(), g.Snapp, ref, a.Attempt, valid, a.InquiryOnly)

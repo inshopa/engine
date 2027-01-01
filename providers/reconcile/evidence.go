@@ -82,44 +82,49 @@ type PaypingClient interface {
 }
 
 // Report is in rials, verification is in tomans.
-func Payping(ctx context.Context, c PaypingClient, token, code, attempt string, amount, receipt int64) (string, error) {
+// The second result permits retiring a contradicted candidate. Neither
+// a transport failure nor an inconclusive report disproves a receipt.
+func Payping(ctx context.Context, c PaypingClient, token, code, attempt string, amount, receipt int64) (string, bool, error) {
 	if !payping.ValidAmountIRR(amount) {
-		return "unknown", nil
+		return "unknown", false, nil
 	}
 	verify := func(n int64) (bool, error) {
 		y, e := c.Verify(ctx, token, code, n, amount)
 		return e == nil && y.ClientRefID == attempt && y.Code == code && y.Amount == amount/10 && y.PaymentRefID == n, e
 	}
+	discard := false
 	if receipt > 0 {
-		if ok, _ := verify(receipt); ok {
-			return "success", nil
+		ok, err := verify(receipt)
+		discard = err == nil && !ok
+		if ok {
+			return "success", false, nil
 		}
 	}
 	v, e := c.Report(ctx, token, code)
 	if e != nil {
-		return "", e
+		return "", false, e
 	}
 	if v.Code != code || v.ClientRefID != attempt || v.Amount != amount || v.Status == nil {
-		return "pending", nil
+		return "pending", discard, nil
 	}
 	switch *v.Status {
 	case 10, 30:
-		return "failed", nil
+		return "failed", true, nil
 	case 15, 25:
-		return "success", nil
+		return "success", false, nil
 	case 5:
 		n, err := strconv.ParseInt(v.RefID, 10, 64)
 		if err == nil && n > 0 && n != receipt {
 			ok, err := verify(n)
 			if err != nil {
-				return "", err
+				return "", false, err
 			}
 			if ok {
-				return "success", nil
+				return "success", false, nil
 			}
 		}
 	}
-	return "pending", nil
+	return "pending", discard, nil
 }
 
 var ErrWrongReference = errors.New("payment reference mismatch")

@@ -113,7 +113,9 @@ func TestPaypingReportRecovery(t *testing.T) {
 
 func TestWalletReview(t *testing.T) {
 	p := &providerProbe{t: t, name: "bale", hold: true}
-	testCheckout(t, checkoutCase{provider: p.name, gateway: recoveryGateway(t, p.name), run: p.exercise})
+	g := recoveryGateway(t, p.name)
+	g.Merchant = "extra-config"
+	testCheckout(t, checkoutCase{provider: p.name, gateway: g, run: p.exercise})
 }
 
 func TestMellatCandidates(t *testing.T) {
@@ -380,6 +382,12 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 				old := gates["bale"]
 				gates["bale"] = Gateway{Secret: id() + id()}
 				receipt := object{"payload": details["payload"], "currency": "IRR", "amount": 10100, "receipt": "held-receipt"}
+
+				secret = gates["bale"].Secret
+				if w := wallet(receipt); w.Code != 401 {
+					t.Fatal("wrong key", w.Code)
+				}
+				secret = old.Secret
 				if w := wallet(receipt); w.Code != 409 {
 					t.Fatal(w.Code)
 				}
@@ -388,6 +396,10 @@ func (p *providerProbe) exercise(t *testing.T, s *Server, shop, _ string, checko
 					t.Fatal(w.Code)
 				}
 				contracttest.WalletHeld(t, s.DB, p.aid)
+				if w := wallet(receipt); w.Code != 200 {
+					t.Fatal(w.Code)
+				}
+				check("verified", 1)
 				return
 			}
 			contracttest.WalletReceipts(t, s.DB, p.aid, details["payload"].(string), "bot-"+p.aid, 10100, func(payload, currency, ref string, amount int64) int {
@@ -660,6 +672,9 @@ func (p *providerProbe) RoundTrip(req *http.Request) (*http.Response, error) {
 		case "/v3/report/" + code:
 			p.reads++
 			if p.lostPing {
+				if p.reads == 2 {
+					return reply(fmt.Sprintf(`{"paymentStatus":15,"code":%q,"clientRefId":%q,"amount":9999,"refId":"456"}`, code, p.aid))
+				}
 				return nil, context.DeadlineExceeded
 			}
 			if p.state == "paid" && !p.reportOnly {

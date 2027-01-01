@@ -42,7 +42,7 @@ func TestVerificationEvidence(t *testing.T) {
 	status := 5
 	p := pingProof{report: payping.Report{Payment: payping.Payment{Code: "abc", Amount: 10000, ClientRefID: "attempt"}, Status: &status, RefID: "42"}}
 	for _, want := range []string{"pending", "success", "pending"} {
-		out, err := Payping(t.Context(), &p, "token", "abc", "attempt", 10000, 42)
+		out, _, err := Payping(t.Context(), &p, "token", "abc", "attempt", 10000, 42)
 		if err != nil || out != want || p.calls != 1 || p.reports != 1 {
 			t.Fatal(out, err, p)
 		}

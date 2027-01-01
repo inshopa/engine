@@ -276,7 +276,7 @@ func (r *request) pay(key string) bool {
 				a.Operation = op
 				r.bindReceipts(&a)
 				v, e := g.call(ctx, a, r.paymentTransport)
-				if e == nil && a.Provider == "payping" && v.Outcome != "success" {
+				if e == nil && v.discardReceipt {
 					if n, _ := reconcile.PaypingReceipt(a.Return, nil, a.Reference); n > 0 {
 						e = commercepg.New(r.DB).ForgetPayping(ctx, a.Scope, key, n)
 					}
@@ -483,10 +483,10 @@ func (s *Server) bale(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if missing {
-		// Authenticate an old receipt against the stored fingerprint. Never use
-		// credentials from the incoming request to execute a payment.
-		var fp string
-		if s.DB.QueryRowContext(req.Context(), "SELECT fingerprint FROM gateway_settings WHERE shop_id=$1 AND id=$2", a.Scope, a.GatewayID).Scan(&fp) != nil || (!match(fp, (Gateway{Secret: secret}).fingerprint()) && !match(fp, (Gateway{Secret: secret, Sandbox: true}).fingerprint())) {
+		// Only a key authenticated when this exact invoice was issued may
+		// submit evidence during a configuration outage.
+		var proof string
+		if s.DB.QueryRowContext(req.Context(), "SELECT coalesce(details->>'baleKeyHash','') FROM payment_attempts WHERE shop_id=$1 AND id=$2 AND gateway_version_id=$3", a.Scope, key, a.GatewayID).Scan(&proof) != nil || !match(proof, digest(secret)) {
 			respond(w, nil, unauthorized)
 			return
 		}
@@ -526,6 +526,10 @@ func (s *Server) bale(w http.ResponseWriter, req *http.Request) {
 		var expires, now time.Time
 		if err := s.DB.QueryRowContext(req.Context(), "SELECT status,expires_at,now() FROM engine.orders WHERE shop_id=shop_uuid($1) AND id=$2", shop, a.Order).Scan(&state, &expires, &now); err != nil || !bill.Open(state, expires, now) {
 			respond(w, nil, conflict)
+			return
+		}
+		if _, err := s.DB.ExecContext(req.Context(), `UPDATE payment_attempts SET details=jsonb_set(details,'{baleKeyHash}',to_jsonb($3::text)) WHERE shop_id=$1 AND id=$2 AND status='pending'`, a.Scope, key, digest(secret)); err != nil {
+			respond(w, nil, err)
 			return
 		}
 		respond(w, object{"payload": payload, "currency": "IRR", "amount": a.Amount}, nil)
@@ -651,7 +655,7 @@ func (r *request) cancelGateway(key string) bool {
 	}
 	g := r.config.Gateways[a.Provider]
 	if g.Endpoint == "" || !g.Cancel {
-		return false
+		return true
 	}
 	if status == "unknown" {
 		return !g.Inquiry
@@ -693,7 +697,13 @@ func (r *request) refund(key string) bool {
 	}
 	g := r.config.Gateways[a.Provider]
 	if g.Endpoint == "" || !g.Refund {
-		return false
+		// A previously unresolved version may turn out to be manual. Only
+		// untouched requests can transition to manual confirmation.
+		if status != "new" {
+			return status != "unknown"
+		}
+		_, err := r.DB.ExecContext(ctx, "UPDATE engine.refunds SET status='manual' WHERE shop=$1 AND id=$2 AND status='new'", r.shop, key)
+		return err == nil
 	}
 	a.OperationID = fmt.Sprintf("refund:%s", key)
 	a.Amount = amount
